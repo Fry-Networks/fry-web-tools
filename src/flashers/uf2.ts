@@ -82,11 +82,35 @@ export const parseUf2 = (buf: Uint8Array): Uf2Block[] => {
 };
 
 /**
- * Per family: numBlocks is the same in every block, equals the number of
- * blocks of that family, and blockNo 0..numBlocks-1 each appears exactly once.
- * A truncated or duplicated set is refused before anything is erased.
+ * A block set is accepted when EITHER numbering scheme is self-consistent:
+ * (a) whole file: every block has the same numBlocks == the total count and
+ *     blockNo 0..N-1 each appear exactly once in the file;
+ * (b) per family: inside each family numBlocks == that family's count and
+ *     blockNo 0..n-1 each appear exactly once (concatenated UF2s, picotool
+ *     absolute blocks next to the image).
+ * Truncated, duplicated or mixed numbering is refused before any erase.
  */
+const numberingOk = (g: Uf2Block[]): string | undefined => {
+  const n = g[0].numBlocks;
+  if (g.some((b) => b.numBlocks !== n)) {
+    return "UF2 blocks disagree about numBlocks";
+  }
+  if (n !== g.length) {
+    return `UF2 is incomplete or has extra blocks: numBlocks is ${n} but ${g.length} blocks are present`;
+  }
+  const seen = new Set<number>();
+  for (const b of g) {
+    if (b.blockNo >= n || seen.has(b.blockNo)) {
+      return `UF2 block number ${b.blockNo} is out of range or duplicated`;
+    }
+    seen.add(b.blockNo);
+  }
+  return undefined;
+};
+
 const checkUf2Complete = (blocks: Uf2Block[]): void => {
+  const whole = numberingOk(blocks);
+  if (whole === undefined) return;
   const byFamily = new Map<number | undefined, Uf2Block[]>();
   for (const b of blocks) {
     const g = byFamily.get(b.familyId) ?? [];
@@ -94,24 +118,8 @@ const checkUf2Complete = (blocks: Uf2Block[]): void => {
     byFamily.set(b.familyId, g);
   }
   for (const g of byFamily.values()) {
-    const n = g[0].numBlocks;
-    if (g.some((b) => b.numBlocks !== n)) {
-      throw new Uf2Error("UF2 blocks disagree about numBlocks");
-    }
-    if (n !== g.length) {
-      throw new Uf2Error(
-        `UF2 is incomplete or has extra blocks: numBlocks is ${n} but ${g.length} blocks are present`,
-      );
-    }
-    const seen = new Set<number>();
-    for (const b of g) {
-      if (b.blockNo >= n || seen.has(b.blockNo)) {
-        throw new Uf2Error(
-          `UF2 block number ${b.blockNo} is out of range or duplicated`,
-        );
-      }
-      seen.add(b.blockNo);
-    }
+    const err = numberingOk(g);
+    if (err !== undefined) throw new Uf2Error(err);
   }
 };
 

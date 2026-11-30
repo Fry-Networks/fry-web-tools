@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   UF2_FAMILY,
@@ -199,4 +200,73 @@ describe("UF2 completeness", () => {
       /block|incomplete|missing/i,
     );
   });
+});
+
+describe("UF2 numbering schemes (pico-sdk / picotool absolute blocks)", () => {
+  const A = UF2_FAMILY.RP2350_ARM_S;
+  const ABS = UF2_FAMILY.ABSOLUTE;
+  const ABS_ADDR = 0x10ffff00;
+  const arm = (total: number, firstNo = 0) =>
+    [0, 1, 2, 3].map((i) =>
+      block(0x10000000 + i * 256, 1, A, firstNo + i, total),
+    );
+  it("accepts whole-file numbering with an absolute block next to ARM_S blocks", () => {
+    const f = cat(...arm(5), block(ABS_ADDR, 9, ABS, 4, 5));
+    expect(parseUf2(f)).toHaveLength(5);
+  });
+  it("accepts per-family numbering with the same layout", () => {
+    const f = cat(...arm(4), block(ABS_ADDR, 9, ABS, 0, 1));
+    expect(parseUf2(f)).toHaveLength(5);
+  });
+  it("still refuses a truncated whole-file set (2 of 100) and mixed numBlocks", () => {
+    expect(() =>
+      parseUf2(
+        cat(block(0x10000000, 1, A, 0, 100), block(0x10000100, 1, A, 1, 100)),
+      ),
+    ).toThrow(/incomplete|block/i);
+    expect(() =>
+      parseUf2(cat(...arm(5), block(ABS_ADDR, 9, ABS, 4, 7))),
+    ).toThrow(/block/i);
+  });
+  it("still refuses duplicate block numbers in either scheme", () => {
+    expect(() =>
+      parseUf2(
+        cat(
+          ...arm(5).slice(0, 3),
+          block(0x10000300, 1, A, 2, 5),
+          block(ABS_ADDR, 9, ABS, 4, 5),
+        ),
+      ),
+    ).toThrow(/duplicat|block/i);
+    expect(() =>
+      parseUf2(
+        cat(block(0x10000000, 1, A, 0, 2), block(0x10000100, 1, A, 0, 2)),
+      ),
+    ).toThrow(/duplicat|block/i);
+  });
+  it("the absolute block goes through the unchanged family and window rules", () => {
+    const f = cat(...arm(5), block(ABS_ADDR, 9, ABS, 4, 5));
+    const blocks = parseUf2(f);
+    expect(() => checkUf2Family(blocks, "RP2350")).not.toThrow();
+    expect(() => checkUf2Family(blocks, "RP2040")).toThrow(/family/i);
+    // inside the 16 MiB window it is a normal flash block, outside the 4 MiB chip window it is refused
+    expect(() => uf2ToSegments(blocks)).not.toThrow();
+    expect(() => uf2ToSegments(blocks, 4 * 1024 * 1024)).toThrow(/window/i);
+  });
+  const real = [
+    "/mnt/storage/cc-runs/fry/oneshot-fry-web-tools-v0433-20261130T155342Z/builds/rpipicow/firmware.uf2",
+    "/mnt/storage/cc-runs/fry/oneshot-fry-web-tools-v0433-20261130T155342Z/builds/rpipico2w/firmware.uf2",
+    "/mnt/storage/cc-runs/fry/oneshot-fry-web-tools-v0433-20261130T155342Z/builds/rpipicow-oled/firmware.uf2",
+    "/mnt/storage/cc-runs/fry/oneshot-fry-web-tools-v0433-20261130T155342Z/backups/pico-pre-v0433-full.uf2",
+  ];
+  for (const f of real) {
+    it.skipIf(!existsSync(f))(
+      `the real file parses: ${f.split("/").slice(-2).join("/")}`,
+      () => {
+        expect(
+          parseUf2(new Uint8Array(readFileSync(f))).length,
+        ).toBeGreaterThan(0);
+      },
+    );
+  }
 });
