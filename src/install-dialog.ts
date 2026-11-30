@@ -39,6 +39,7 @@ import {
   PortNotReady,
 } from "@improv-wifi/serial-sdk/dist/const";
 import { flash } from "./flash";
+import { BootselChooser } from "./flashers/bootsel-chooser";
 import {
   DisplayPreset,
   PRESET_LABELS,
@@ -113,6 +114,10 @@ export class EwtInstallDialog extends LitElement {
     | "LOGS"
     | "SCREEN" = "DASHBOARD";
 
+  // Fry fork: Pico BOOTSEL two-step (buttons) and the post-install reboot notice.
+  @state() private _bootsel?: BootselChooser;
+  @state() private _rebootNotice = false;
+
   // Fry fork: screen preset chooser shown after an ESP32/ESP32-S3 install.
   @state() private _screenChip?: string;
   @state() private _screenChoice: DisplayPreset = "none";
@@ -169,6 +174,8 @@ export class EwtInstallDialog extends LitElement {
       } else {
         content = this._renderProgress("Connecting");
       }
+    } else if (this._state === "INSTALL" && this._bootsel) {
+      [heading, content] = this._renderBootsel(this._bootsel);
     } else if (this._state === "INSTALL") {
       [heading, content, allowClosing] = this._renderInstall();
     } else if (this._state === "SCREEN") {
@@ -780,26 +787,39 @@ export class EwtInstallDialog extends LitElement {
     } else if (this._installState.state === FlashStateType.FINISHED) {
       heading = undefined;
       const supportsImprov = this._client !== null;
-      content = html`
-        <ewt-page-message
-          slot="content"
-          .icon=${OK_ICON}
-          label="Installation complete!"
-        ></ewt-page-message>
+      content = this._rebootNotice
+        ? html`
+            <ewt-page-message
+              slot="content"
+              .icon=${OK_ICON}
+              label="Installation complete! The board is rebooting into the new firmware."
+            ></ewt-page-message>
+            <div slot="actions">
+              <ew-text-button @click=${() => this._closeDialog()}>
+                Close
+              </ew-text-button>
+            </div>
+          `
+        : html`
+            <ewt-page-message
+              slot="content"
+              .icon=${OK_ICON}
+              label="Installation complete!"
+            ></ewt-page-message>
 
-        <div slot="actions">
-          <ew-text-button
-            @click=${() => {
-              this._state =
-                supportsImprov && this._installErase
-                  ? "PROVISION"
-                  : "DASHBOARD";
-            }}
-          >
-            Next
-          </ew-text-button>
-        </div>
-      `;
+            <div slot="actions">
+              <ew-text-button
+                @click=${() => {
+                  this._state =
+                    supportsImprov && this._installErase
+                      ? "PROVISION"
+                      : "DASHBOARD";
+                }}
+              >
+                Next
+              </ew-text-button>
+            </div>
+          `;
     } else if (this._installState.state === FlashStateType.ERROR) {
       heading = "Installation failed";
       content = html`
@@ -1120,6 +1140,7 @@ export class EwtInstallDialog extends LitElement {
   private async _confirmInstall() {
     this._installConfirmed = true;
     this._installState = undefined;
+    this._rebootNotice = false;
     if (this._client) {
       await this._closeClientWithoutEvents(this._client);
     }
@@ -1132,14 +1153,23 @@ export class EwtInstallDialog extends LitElement {
       (state) => {
         this._installState = state;
 
-        if (state.state === FlashStateType.FINISHED) {
+        if (
+          state.state === FlashStateType.FINISHED &&
+          (state.chipFamily === "RP2040" ||
+            state.chipFamily === "RP2350" ||
+            state.chipFamily === "BK7231N")
+        ) {
+          // These boards reboot into the new firmware and there is no Improv:
+          // do not reopen the (possibly re-enumerated) port.
+          this._client = null;
+          this._rebootNotice = true;
+          this.requestUpdate();
+        } else if (state.state === FlashStateType.FINISHED) {
           sleep(100)
             // Flashing closes the port
             .then(() => this.port.open({ baudRate: 115200, bufferSize: 8192 }))
             .then(() => {
               if (
-                (this._manifest.fry_display_presets ||
-                  this._manifest.screen_presets) &&
                 presetsForChip(state.chipFamily, this._manifest.screen_presets)
                   .length
               ) {
@@ -1162,7 +1192,64 @@ export class EwtInstallDialog extends LitElement {
       this.manifestPath,
       this._manifest,
       this._installErase,
+      { chooseBootsel: this._chooseBootsel },
     ).finally(() => this._wakeLock.release());
+  }
+
+  private _chooseBootsel = async () => {
+    const w = window as any;
+    const chooser = new BootselChooser(
+      {
+        usb: "usb" in navigator ? (navigator as any).usb : undefined,
+        showDirectoryPicker:
+          typeof w.showDirectoryPicker === "function"
+            ? w.showDirectoryPicker.bind(w)
+            : undefined,
+      },
+      () => this.requestUpdate(),
+    );
+    this._bootsel = chooser;
+    try {
+      return await chooser.wait();
+    } finally {
+      this._bootsel = undefined;
+    }
+  };
+
+  _renderBootsel(c: BootselChooser): [string | undefined, TemplateResult] {
+    return [
+      "Connect your Pico",
+      html`
+        <div slot="content">
+          The board is rebooting into BOOTSEL mode.
+          ${
+            c.usbAvailable
+              ? html`Click <b>Connect Pico (BOOTSEL)</b> and pick the "RP2 Boot"
+                  device.`
+              : html`This browser has no WebUSB, copy the UF2 to the RPI-RP2
+                drive instead.`
+          }
+          ${c.message ? html`<p>${c.message}</p>` : ""}
+        </div>
+        <div slot="actions">
+          <ew-text-button @click=${() => c.cancel()}>Cancel</ew-text-button>
+          ${
+            c.showFallback && c.fsAvailable
+              ? html`<ew-text-button @click=${() => c.fsClick()}>
+                  Copy UF2 to the RPI-RP2 drive
+                </ew-text-button>`
+              : ""
+          }
+          ${
+            c.usbAvailable
+              ? html`<ew-text-button @click=${() => c.connectClick()}>
+                  Connect Pico (BOOTSEL)
+                </ew-text-button>`
+              : ""
+          }
+        </div>
+      `,
+    ];
   }
 
   _renderScreen(): [string | undefined, TemplateResult] {

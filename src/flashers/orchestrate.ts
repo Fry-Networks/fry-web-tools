@@ -1,6 +1,6 @@
 // Install orchestration for the non-Espressif families. Pure functions over
 // device interfaces: used by the web flasher (flash.ts) and the Node harness.
-import { Bk7231n, BkError, BkOptions } from "./bk7231n.js";
+import { BK7231N_APP_BASE, Bk7231n, BkError, BkOptions } from "./bk7231n.js";
 import { Picoboot, writeSegments } from "./picoboot.js";
 import type { FilePart, ProgressFn, UsbLike } from "./types.js";
 import {
@@ -48,21 +48,37 @@ export const flashPico = async (
   }
 };
 
+/**
+ * Pre-flight check for BK7231N parts, run before anything touches the wire.
+ * A LibreTiny .uf2 is a container (NOT_MAIN_FLASH) whose block addresses are
+ * not flash offsets, and nothing below 0x11000 (bootloader) may be written
+ * unless the Node harness passes allowBootloader.
+ */
+export const validateBekenParts = (
+  parts: { path?: string; offset: number; data?: Uint8Array }[],
+  allowBootloader = false,
+): void => {
+  for (const p of parts) {
+    if ((p.path && /\.uf2$/i.test(p.path)) || (p.data && isUf2(p.data))) {
+      throw new BkError(
+        "A .uf2 is not a flash image for BK7231N; use the app image part (offset 0x11000)",
+      );
+    }
+    if (!allowBootloader && p.offset < BK7231N_APP_BASE) {
+      throw new BkError(
+        `BK7231N part offset 0x${p.offset.toString(16)} is inside the bootloader (below 0x${BK7231N_APP_BASE.toString(16)})`,
+      );
+    }
+  }
+};
+
 export const flashBeken = async (
   link: ByteLink,
   parts: FilePart[],
   progress: ProgressFn,
   opts: BkOptions & { baud?: number } = {},
 ): Promise<void> => {
-  // A LibreTiny .uf2 for BK7231N is a container (NOT_MAIN_FLASH): its block
-  // addresses are not flash offsets, so one is never written.
-  for (const p of parts) {
-    if (isUf2(p.data)) {
-      throw new BkError(
-        "A .uf2 is not a flash image for BK7231N; use the app image part (offset 0x11000)",
-      );
-    }
-  }
+  validateBekenParts(parts, opts.allowBootloader);
   const bk = new Bk7231n(link, opts);
   progress("Linking with BK7231N...");
   await bk.connect({ baud: opts.baud, tries: 50 });

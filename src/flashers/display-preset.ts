@@ -4,27 +4,21 @@
 // Only lines beginning "FRY+" are consumed; IMPROV frames and logs are ignored.
 export type DisplayPreset = "none" | "oled" | "cyd" | "s3tft" | "s3cap";
 
-const BY_CHIP: Record<string, DisplayPreset[]> = {
-  ESP32: ["none", "oled", "cyd"],
-  "ESP32-S3": ["none", "s3tft", "s3cap"],
-};
 const ALL: DisplayPreset[] = ["none", "oled", "cyd", "s3tft", "s3cap"];
 
 /**
- * Options for the chooser: the manifest's `screen_presets` for the chip when
- * present (unknown names dropped), else the built-in defaults.
+ * Options for the chooser: exactly the manifest's `screen_presets` entry for
+ * the chip (names the firmware protocol does not know are dropped). No entry
+ * means no chooser.
  */
 export const presetsForChip = (
   chipFamily: string | undefined,
   fromManifest?: Record<string, string[]>,
 ): DisplayPreset[] => {
-  const custom = chipFamily ? fromManifest?.[chipFamily] : undefined;
-  if (Array.isArray(custom)) {
-    return custom.filter((n): n is DisplayPreset =>
-      ALL.includes(n as DisplayPreset),
-    );
-  }
-  return (chipFamily && BY_CHIP[chipFamily]) || [];
+  const list = chipFamily ? fromManifest?.[chipFamily] : undefined;
+  return Array.isArray(list)
+    ? list.filter((n): n is DisplayPreset => ALL.includes(n as DisplayPreset))
+    : [];
 };
 
 export const PRESET_LABELS: Record<DisplayPreset, string> = {

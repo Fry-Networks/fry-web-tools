@@ -72,11 +72,11 @@ describe("screen preset chooser protocol", () => {
     );
     expect(sent).toHaveLength(0);
   });
-  it("offers only presets valid for the chip", () => {
-    expect(presetsForChip("ESP32")).toEqual(["none", "oled", "cyd"]);
-    expect(presetsForChip("ESP32-S3")).toEqual(["none", "s3tft", "s3cap"]);
-    expect(presetsForChip("ESP32-C3")).toEqual([]);
-    expect(presetsForChip("RP2040")).toEqual([]);
+  it("without a manifest screen_presets entry there is no chooser", () => {
+    for (const c of ["ESP32", "ESP32-S3", "ESP32-C3", "RP2040", undefined]) {
+      expect(presetsForChip(c)).toEqual([]);
+      expect(presetsForChip(c, {})).toEqual([]);
+    }
   });
 });
 
@@ -94,12 +94,9 @@ describe("manifest-driven presets", () => {
     ]);
     expect(presetsForChip("ESP32", m)).toEqual(["none", "oled", "cyd"]);
   });
-  it("falls back to the built-in defaults when the chip is not listed", () => {
-    expect(presetsForChip("ESP32", { "ESP32-S3": ["none"] })).toEqual([
-      "none",
-      "oled",
-      "cyd",
-    ]);
+  it("a chip without an entry gets no chooser (no built-in fallback)", () => {
+    expect(presetsForChip("ESP32", { "ESP32-S3": ["none"] })).toEqual([]);
     expect(presetsForChip("ESP32-C3", { ESP32: ["none"] })).toEqual([]);
+    expect(presetsForChip("ESP32", { ESP32: [] })).toEqual([]);
   });
 });

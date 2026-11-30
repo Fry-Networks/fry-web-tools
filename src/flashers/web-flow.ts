@@ -9,12 +9,10 @@ import {
   selectBuild,
   UnsupportedChipError,
 } from "./chip-dispatch.js";
-import { flashBeken, flashPico } from "./orchestrate.js";
+import { flashBeken, flashPico, validateBekenParts } from "./orchestrate.js";
+import type { BootselChoice } from "./bootsel-chooser.js";
 import type { FilePart } from "./types.js";
-import {
-  directoryPickerAvailable,
-  flashUf2ViaDirectory,
-} from "./uf2-fs-fallback.js";
+import { flashUf2ViaDirectory } from "./uf2-fs-fallback.js";
 import { WebSerialLink } from "./web-serial-link.js";
 
 export type Emit = (
@@ -80,22 +78,18 @@ const progressTo =
 export const manifestHas = (manifest: Manifest, family: Build["chipFamily"]) =>
   manifest.builds.some((b) => b.chipFamily === family);
 
-const requestBootselDevice = async (): Promise<any> => {
-  const usb = (navigator as any).usb;
-  return usb.requestDevice({
-    filters: [
-      { vendorId: 0x2e8a, productId: 0x0003 },
-      { vendorId: 0x2e8a, productId: 0x000f },
-    ],
-  });
-};
-
-/** Pico (RP2040/RP2350) running firmware: 1200-baud touch, then PICOBOOT over WebUSB. */
+/**
+ * Pico (RP2040/RP2350) running firmware: 1200-baud touch, then the user picks
+ * the BOOTSEL device with their own click (`chooseBootsel`), then PICOBOOT
+ * over WebUSB or, from the fallback button, a UF2 copy to the RPI-RP2 drive.
+ */
 export const flashPicoFromSerial = async (
   port: SerialPort,
   manifest: Manifest,
   manifestPath: string,
   emit: Emit,
+  chooseBootsel: () => Promise<BootselChoice>,
+  opts: { settleMs?: number } = {},
 ): Promise<void> => {
   emit({
     state: FlashStateType.INITIALIZING,
@@ -104,10 +98,13 @@ export const flashPicoFromSerial = async (
   });
   try {
     await touch1200(port as any);
-    await sleep(1500);
-    let dev: any;
-    if ("usb" in navigator) {
-      dev = await requestBootselDevice();
+    await sleep(opts.settleMs ?? 1500);
+    const choice = await chooseBootsel();
+    if (choice.kind === "cancel") {
+      throw new Error("Installation cancelled.");
+    }
+    if (choice.kind === "usb") {
+      const dev = choice.device;
       const chip = familyFromUsb(dev.vendorId, dev.productId)!;
       const build = selectBuild(manifest, chip);
       emit(
@@ -120,31 +117,33 @@ export const flashPicoFromSerial = async (
       );
       const parts = await fetchParts(build, manifestPath);
       await flashPico(dev, parts, progressTo(emit));
-    } else if (directoryPickerAvailable()) {
-      // No WebUSB: copy the UF2 to the RPI-RP2 drive instead.
+    } else {
       const build = manifest.builds.find(
         (b) => b.chipFamily === "RP2040" || b.chipFamily === "RP2350",
       );
-      if (!build)
+      if (!build) {
         throw new UnsupportedChipError(
           "This manifest has no RP2040/RP2350 build.",
         );
+      }
       const parts = await fetchParts(build, manifestPath);
-      await flashUf2ViaDirectory(parts[0].data);
-    } else {
-      throw new Error(
-        "This browser has neither WebUSB nor the File System Access API.",
-      );
+      emit({
+        state: FlashStateType.PREPARING,
+        message: "Copying the UF2 to the BOOTSEL drive...",
+        details: { done: false },
+      });
+      await flashUf2ViaDirectory(parts[0].data, {
+        picker: async () => choice.dir,
+      });
     }
   } catch (err: any) {
     console.error(err);
-    const unsupported = err instanceof UnsupportedChipError;
     fail(
       emit,
-      err?.name === "NotFoundError"
-        ? "No BOOTSEL device was selected."
-        : err.message,
-      unsupported ? FlashError.NOT_SUPPORTED : FlashError.WRITE_FAILED,
+      err.message,
+      err instanceof UnsupportedChipError
+        ? FlashError.NOT_SUPPORTED
+        : FlashError.WRITE_FAILED,
       err,
     );
     return;
@@ -200,6 +199,7 @@ export const flashBekenAfterEspFailure = async (
       return false;
     }
     const build = selectBuild(manifest, "BK7231N");
+    validateBekenParts(build.parts); // offsets and .uf2 are rejected before any download or write
     emit(
       {
         state: FlashStateType.INITIALIZING,

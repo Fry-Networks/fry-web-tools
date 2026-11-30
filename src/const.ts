@@ -60,12 +60,7 @@ export interface Manifest {
   new_install_prompt_erase?: boolean;
   /* Time to wait to detect Improv Wi-Fi. Set to 0 to disable. */
   new_install_improv_wait_time?: number;
-  /**
-   * Fry fork: after installing an ESP32/ESP32-S3 build, ask which screen the
-   * board has and send it to the firmware (FRY+DISPLAY=<name>).
-   */
-  fry_display_presets?: boolean;
-  /** Fry fork: per chip family, the screen presets the chooser offers. Implies the chooser. */
+  /** Fry fork: per chip family, the screen presets the chooser offers. The chooser appears only for chips with an entry. */
   screen_presets?: Record<string, string[]>;
   builds: Build[];
 }

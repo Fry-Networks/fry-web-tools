@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { FakePicoboot, FLASH_BASE } from "../fakes/fake-picoboot.js";
 import { FakeBk7231n } from "../fakes/fake-bk7231n.js";
-import { flashPico, flashBeken } from "../../src/flashers/orchestrate.js";
+import {
+  flashPico,
+  flashBeken,
+  validateBekenParts,
+} from "../../src/flashers/orchestrate.js";
 import { UF2_FAMILY, buildUf2 } from "../../src/flashers/uf2.js";
 
 describe("orchestrated installs through fake devices", () => {
@@ -74,6 +78,7 @@ describe("BK7231N install safety", () => {
       }),
     ).rejects.toThrow(/bootloader/);
     expect(dev.flash.slice(0, 100)).toEqual(new Uint8Array(100).fill(0xff));
+    expect(dev.txFrames).toHaveLength(0); // rejected before any I/O
   });
   it("writes a 0x11000 app image (non-sector-sized) and covers the last partial sector", async () => {
     const dev = new FakeBk7231n();
@@ -86,5 +91,38 @@ describe("BK7231N install safety", () => {
     });
     expect(dev.flash.slice(0x11000, 0x11000 + img.length)).toEqual(img);
     expect(dev.flash[0x11000 + img.length]).toBe(0xff);
+  });
+});
+
+describe("validateBekenParts (manifest pre-flight)", () => {
+  it("accepts the final app part at 0x11000 with an .rbl name", () => {
+    expect(() =>
+      validateBekenParts([
+        { path: "boards/fry-bk7231n-app.0x011000.rbl", offset: 0x11000 },
+      ]),
+    ).not.toThrow();
+  });
+  it("rejects offsets below 0x11000 with a clear error", () => {
+    for (const offset of [0, 0x10000, 0x10fff]) {
+      expect(() => validateBekenParts([{ path: "x.bin", offset }])).toThrow(
+        /inside the bootloader/,
+      );
+    }
+  });
+  it("rejects .uf2 paths and UF2 content", () => {
+    expect(() =>
+      validateBekenParts([{ path: "boards/x.uf2", offset: 0x11000 }]),
+    ).toThrow(/\.uf2 is not a flash image/);
+    expect(() =>
+      validateBekenParts([
+        { offset: 0x11000, data: buildUf2(new Uint8Array(256), 0x11000, 1) },
+      ]),
+    ).toThrow(/\.uf2/);
+  });
+  it("allowBootloader (harness only) permits low offsets but still not UF2", () => {
+    expect(() => validateBekenParts([{ offset: 0 }], true)).not.toThrow();
+    expect(() =>
+      validateBekenParts([{ path: "a.uf2", offset: 0 }], true),
+    ).toThrow();
   });
 });

@@ -84,7 +84,7 @@ describe("BK7231N protocol replay", () => {
     await expect(bk.connect({ tries: 2 })).rejects.toBeInstanceOf(BkError);
   });
 
-  it("erases a 4 KiB sector (code 0x0F long, size 0x20) and goes via the protection bypass", async () => {
+  it("erases a 4 KiB sector (code 0x0F long, size 0x20) and addresses the app area directly", async () => {
     const { dev, bk } = mk();
     await bk.connect();
     dev.flash.fill(0, 0x11000, 0x13000);
@@ -93,9 +93,7 @@ describe("BK7231N protocol replay", () => {
     const f = dev.txFrames.find((x) => x.code === 0x0f)!;
     expect(f.long).toBe(true);
     expect(f.payload[0]).toBe(0x20);
-    expect(new DataView(f.payload.buffer).getUint32(1, true)).toBe(
-      0x11000 + 2 * 1024 * 1024,
-    );
+    expect(new DataView(f.payload.buffer).getUint32(1, true)).toBe(0x11000);
     expect(dev.flash[0x11000]).toBe(0xff);
     expect(dev.flash[0x12000]).toBe(0);
     await expect(bk.eraseSector(0x11010)).rejects.toThrow(/4096|align/i);
@@ -159,19 +157,28 @@ describe("BK7231N protocol replay", () => {
     const b = await bk.readFlash(0, 4096);
     expect(b).toEqual(image(4096, 3));
   });
-  it("bypass:false addresses are sent raw", async () => {
-    const dev = new FakeBk7231n();
-    const bk = new Bk7231n(dev, {
-      sleep: async () => {},
-      cmdTimeoutMs: 5,
-      bypass: false,
-    });
+  it("no address bypass for the app area; only bootloader reads use the mirror", async () => {
+    const { dev, bk } = mk();
     await bk.connect();
     dev.txFrames.length = 0;
     await bk.read4k(0x11000);
-    expect(
-      new DataView(dev.txFrames[0].payload.buffer).getUint32(0, true),
-    ).toBe(0x11000);
+    const addr = (i: number) =>
+      new DataView(dev.txFrames[i].payload.buffer).getUint32(0, true);
+    expect(addr(0)).toBe(0x11000);
+    await bk.read4k(0x1000);
+    const last = dev.txFrames.findLast((f) => f.code === 0x09)!;
+    expect(new DataView(last.payload.buffer).getUint32(0, true)).toBe(
+      0x1000 + 2 * 1024 * 1024,
+    );
+  });
+  it("a write at 0x0 is refused by default and nothing is sent", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    dev.txFrames.length = 0;
+    await expect(bk.writeImage(0, image(4096))).rejects.toThrow(/bootloader/);
+    await expect(bk.write4k(0, image(4096))).rejects.toThrow(/bootloader/);
+    expect(dev.txFrames).toHaveLength(0);
+    expect(dev.flash.slice(0, 16)).toEqual(new Uint8Array(16).fill(0xff));
   });
   it("reboots with command 0x0E and value 0xA5", async () => {
     const { dev, bk } = mk();
@@ -222,8 +229,16 @@ describe("BK7231N bootloader protection (nothing below 0x11000)", () => {
     const all = await bk.readFlash(0, 0x20000);
     expect(all.slice(0, 4096)).toEqual(image(4096, 5));
   });
-  it("allowBootloader (harness only) lifts the guard", async () => {
-    const { bk } = await boot({ allowBootloader: true });
+  it("allowBootloader (harness only) lifts the guard and uses the mirror", async () => {
+    const { dev, bk } = await boot({ allowBootloader: true });
     await bk.eraseSector(0x10000); // not rejected
+    const f = dev.txFrames.find((x) => x.code === 0x0f)!;
+    expect(new DataView(f.payload.buffer).getUint32(1, true)).toBe(
+      0x10000 + 2 * 1024 * 1024,
+    );
+  });
+  it("a CRC range may not straddle 0x11000", async () => {
+    const { bk } = await boot();
+    await expect(bk.crcRange(0x10000, 0x12000)).rejects.toThrow(/straddle/);
   });
 });

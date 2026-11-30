@@ -7,6 +7,7 @@ import {
   FlashStateType,
 } from "./const";
 import { sleep } from "./util/sleep";
+import type { BootselChoice } from "./flashers/bootsel-chooser";
 
 /**
  * Perform a hard reset using esploader's chip-specific reset logic.
@@ -25,6 +26,8 @@ export const flash = async (
   manifestPath: string,
   manifest: Manifest,
   eraseFirst: boolean,
+  // Fry fork: UI hooks of the install dialog (optional).
+  hooks?: { chooseBootsel?: () => Promise<BootselChoice> },
 ) => {
   let build: Build | undefined;
   let chipFamily: Build["chipFamily"];
@@ -65,7 +68,22 @@ export const flash = async (
     )
   ) {
     const { flashPicoFromSerial } = await import("./flashers/web-flow");
-    await flashPicoFromSerial(port, manifest, manifestPath, emitExtra);
+    await flashPicoFromSerial(
+      port,
+      manifest,
+      manifestPath,
+      emitExtra,
+      hooks?.chooseBootsel ??
+        (async () => ({
+          kind: "usb",
+          device: await (navigator as any).usb.requestDevice({
+            filters: [
+              { vendorId: 0x2e8a, productId: 0x0003 },
+              { vendorId: 0x2e8a, productId: 0x000f },
+            ],
+          }),
+        })),
+    );
     return;
   }
 
