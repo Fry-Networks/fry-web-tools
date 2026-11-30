@@ -11,6 +11,8 @@ import { crc32 } from "./crc32.js";
 import type { ByteLink } from "./types.js";
 
 export const BK7231N_CHIP_ID = 0x7231c;
+/** First flash offset of the app partition; everything below is the bootloader. */
+export const BK7231N_APP_BASE = 0x11000;
 const SECTOR = 4096;
 const CRC32_FF_4K = 0xf154670a;
 
@@ -58,6 +60,8 @@ export interface BkOptions {
   flashSize?: number;
   /** Address each flash offset in the +flashSize mirror to get past the BootROM write/read protection. Default true. */
   bypass?: boolean;
+  /** Allow erase/write below 0x11000 (bootloader). Harness only, never set by the browser UI. */
+  allowBootloader?: boolean;
   cmdTimeoutMs?: number;
   retries?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -66,6 +70,7 @@ export interface BkOptions {
 export class Bk7231n {
   flashSize: number;
   private bypass: boolean;
+  private allowBootloader: boolean;
   private timeout: number;
   private retries: number;
   private sleep: (ms: number) => Promise<void>;
@@ -76,9 +81,19 @@ export class Bk7231n {
   ) {
     this.flashSize = opts.flashSize ?? 0;
     this.bypass = opts.bypass ?? true;
+    this.allowBootloader = opts.allowBootloader ?? false;
     this.timeout = opts.cmdTimeoutMs ?? 2000;
     this.retries = opts.retries ?? 2;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  private guardWrite(start: number, length = 1) {
+    if (!this.allowBootloader && start < BK7231N_APP_BASE) {
+      throw new BkError(
+        `Refusing to write or erase 0x${start.toString(16)}: everything below 0x${BK7231N_APP_BASE.toString(16)} is the bootloader`,
+      );
+    }
+    if (length < 0) throw new BkError("Negative length");
   }
 
   private addr(a: number) {
@@ -238,6 +253,7 @@ export class Bk7231n {
   }
 
   async eraseSector(start: number) {
+    this.guardWrite(start);
     if (start % SECTOR)
       throw new BkError("Sector erase must be 4096-byte aligned");
     const p = new Uint8Array(5);
@@ -254,6 +270,7 @@ export class Bk7231n {
   }
 
   async write4k(start: number, data: Uint8Array) {
+    this.guardWrite(start);
     if (start % SECTOR) throw new BkError("4K write must be 4096-byte aligned");
     if (data.length !== SECTOR)
       throw new BkError("4K write needs exactly 4096 bytes");
@@ -297,6 +314,7 @@ export class Bk7231n {
     data: Uint8Array,
     progress?: (done: number, total: number) => void,
   ) {
+    this.guardWrite(start);
     if (start % SECTOR)
       throw new BkError("Image offset must be 4096-byte aligned");
     for (let o = 0; o < data.length; o += SECTOR) {

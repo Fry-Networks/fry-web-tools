@@ -1138,8 +1138,10 @@ export class EwtInstallDialog extends LitElement {
             .then(() => this.port.open({ baudRate: 115200, bufferSize: 8192 }))
             .then(() => {
               if (
-                this._manifest.fry_display_presets &&
-                presetsForChip(state.chipFamily).length
+                (this._manifest.fry_display_presets ||
+                  this._manifest.screen_presets) &&
+                presetsForChip(state.chipFamily, this._manifest.screen_presets)
+                  .length
               ) {
                 this._screenChip = state.chipFamily;
                 this._screenChoice = "none";
@@ -1164,7 +1166,10 @@ export class EwtInstallDialog extends LitElement {
   }
 
   _renderScreen(): [string | undefined, TemplateResult] {
-    const presets = presetsForChip(this._screenChip);
+    const presets = presetsForChip(
+      this._screenChip,
+      this._manifest.screen_presets,
+    );
     const finish = async () => {
       this._state = "INSTALL";
       await this._initialize(true);

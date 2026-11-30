@@ -183,3 +183,47 @@ describe("BK7231N protocol replay", () => {
     expect(dev.rebooted).toBe(true);
   });
 });
+
+describe("BK7231N bootloader protection (nothing below 0x11000)", () => {
+  const boot = async (opts: any = {}) => {
+    const dev = new FakeBk7231n();
+    const bk = new Bk7231n(dev, {
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+      ...opts,
+    });
+    await bk.connect();
+    dev.txFrames.length = 0;
+    return { dev, bk };
+  };
+  it("refuses erase, 4K write and image writes below 0x11000 without touching the wire", async () => {
+    const { dev, bk } = await boot();
+    await expect(bk.eraseSector(0x10000)).rejects.toThrow(/bootloader/);
+    await expect(bk.eraseSector(0)).rejects.toThrow(/bootloader/);
+    await expect(bk.write4k(0x10000, new Uint8Array(4096))).rejects.toThrow(
+      /bootloader/,
+    );
+    await expect(bk.writeImage(0, new Uint8Array(10))).rejects.toThrow(
+      /bootloader/,
+    );
+    await expect(bk.writeImage(0x10000, new Uint8Array(10))).rejects.toThrow(
+      /bootloader/,
+    );
+    expect(dev.txFrames).toHaveLength(0);
+  });
+  it("allows exactly 0x11000 and above", async () => {
+    const { bk } = await boot();
+    await bk.writeImage(0x11000, new Uint8Array(10).fill(7));
+    expect(await bk.readFlash(0x11000, 10)).toEqual(new Uint8Array(10).fill(7));
+  });
+  it("full-flash read for backup (0..2 MiB) is still allowed", async () => {
+    const { dev, bk } = await boot();
+    dev.flash.set(image(4096, 5), 0);
+    const all = await bk.readFlash(0, 0x20000);
+    expect(all.slice(0, 4096)).toEqual(image(4096, 5));
+  });
+  it("allowBootloader (harness only) lifts the guard", async () => {
+    const { bk } = await boot({ allowBootloader: true });
+    await bk.eraseSector(0x10000); // not rejected
+  });
+});

@@ -65,6 +65,8 @@ export interface Manifest {
    * board has and send it to the firmware (FRY+DISPLAY=<name>).
    */
   fry_display_presets?: boolean;
+  /** Fry fork: per chip family, the screen presets the chooser offers. Implies the chooser. */
+  screen_presets?: Record<string, string[]>;
   builds: Build[];
 }
 

@@ -10,9 +10,22 @@ const BY_CHIP: Record<string, DisplayPreset[]> = {
 };
 const ALL: DisplayPreset[] = ["none", "oled", "cyd", "s3tft", "s3cap"];
 
+/**
+ * Options for the chooser: the manifest's `screen_presets` for the chip when
+ * present (unknown names dropped), else the built-in defaults.
+ */
 export const presetsForChip = (
   chipFamily: string | undefined,
-): DisplayPreset[] => (chipFamily && BY_CHIP[chipFamily]) || [];
+  fromManifest?: Record<string, string[]>,
+): DisplayPreset[] => {
+  const custom = chipFamily ? fromManifest?.[chipFamily] : undefined;
+  if (Array.isArray(custom)) {
+    return custom.filter((n): n is DisplayPreset =>
+      ALL.includes(n as DisplayPreset),
+    );
+  }
+  return (chipFamily && BY_CHIP[chipFamily]) || [];
+};
 
 export const PRESET_LABELS: Record<DisplayPreset, string> = {
   none: "No screen / auto-detect",

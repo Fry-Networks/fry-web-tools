@@ -79,3 +79,27 @@ describe("screen preset chooser protocol", () => {
     expect(presetsForChip("RP2040")).toEqual([]);
   });
 });
+
+describe("manifest-driven presets", () => {
+  it("uses the manifest screen_presets for the chip, dropping unknown names", () => {
+    const m = {
+      ESP32: ["none", "oled", "cyd"],
+      "ESP32-S3": ["none", "oled", "s3tft", "s3cap", "weird"],
+    };
+    expect(presetsForChip("ESP32-S3", m)).toEqual([
+      "none",
+      "oled",
+      "s3tft",
+      "s3cap",
+    ]);
+    expect(presetsForChip("ESP32", m)).toEqual(["none", "oled", "cyd"]);
+  });
+  it("falls back to the built-in defaults when the chip is not listed", () => {
+    expect(presetsForChip("ESP32", { "ESP32-S3": ["none"] })).toEqual([
+      "none",
+      "oled",
+      "cyd",
+    ]);
+    expect(presetsForChip("ESP32-C3", { ESP32: ["none"] })).toEqual([]);
+  });
+});

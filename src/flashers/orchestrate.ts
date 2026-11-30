@@ -54,6 +54,15 @@ export const flashBeken = async (
   progress: ProgressFn,
   opts: BkOptions & { baud?: number } = {},
 ): Promise<void> => {
+  // A LibreTiny .uf2 for BK7231N is a container (NOT_MAIN_FLASH): its block
+  // addresses are not flash offsets, so one is never written.
+  for (const p of parts) {
+    if (isUf2(p.data)) {
+      throw new BkError(
+        "A .uf2 is not a flash image for BK7231N; use the app image part (offset 0x11000)",
+      );
+    }
+  }
   const bk = new Bk7231n(link, opts);
   progress("Linking with BK7231N...");
   await bk.connect({ baud: opts.baud, tries: 50 });

@@ -52,3 +52,39 @@ describe("orchestrated installs through fake devices", () => {
     expect(dev.baudHistory).toEqual([921600]);
   });
 });
+
+describe("BK7231N install safety", () => {
+  it("refuses a .uf2 part (LibreTiny container, addresses are not flash offsets)", async () => {
+    const dev = new FakeBk7231n();
+    const uf2 = buildUf2(new Uint8Array(256), 0x11000, 0x7b3ef230);
+    await expect(
+      flashBeken(dev, [{ data: uf2, offset: 0x11000 }], () => {}, {
+        sleep: async () => {},
+        cmdTimeoutMs: 5,
+      }),
+    ).rejects.toThrow(/uf2/i);
+    expect(dev.txFrames).toHaveLength(0);
+  });
+  it("refuses a part whose offset is inside the bootloader", async () => {
+    const dev = new FakeBk7231n();
+    await expect(
+      flashBeken(dev, [{ data: new Uint8Array(100), offset: 0 }], () => {}, {
+        sleep: async () => {},
+        cmdTimeoutMs: 5,
+      }),
+    ).rejects.toThrow(/bootloader/);
+    expect(dev.flash.slice(0, 100)).toEqual(new Uint8Array(100).fill(0xff));
+  });
+  it("writes a 0x11000 app image (non-sector-sized) and covers the last partial sector", async () => {
+    const dev = new FakeBk7231n();
+    const img = new Uint8Array(0x1000 * 3 + 0xf70).map(
+      (_, i) => (i * 13) & 0xff,
+    );
+    await flashBeken(dev, [{ data: img, offset: 0x11000 }], () => {}, {
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+    });
+    expect(dev.flash.slice(0x11000, 0x11000 + img.length)).toEqual(img);
+    expect(dev.flash[0x11000 + img.length]).toBe(0xff);
+  });
+});
