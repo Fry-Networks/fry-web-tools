@@ -243,3 +243,45 @@ describe("Pico flash window and UF2 flags", () => {
     ).rejects.toThrow(/window|outside/i);
   });
 });
+
+describe("flashBeken validates every part before the first erase", () => {
+  it("a second part out of range leaves the flash untouched", async () => {
+    const dev = new FakeBk7231n();
+    const before = dev.flash.slice();
+    await expect(
+      flashBeken(
+        dev,
+        [
+          { data: new Uint8Array(8192).fill(1), offset: 0x11000 },
+          {
+            data: new Uint8Array(8192).fill(2),
+            offset: 2 * 1024 * 1024 - 4096,
+          },
+        ],
+        () => {},
+        { sleep: async () => {}, cmdTimeoutMs: 5 },
+      ),
+    ).rejects.toThrow(/range|flash/i);
+    expect(dev.flash).toEqual(before);
+    expect(dev.txFrames.some((f) => f.code === 0x0f || f.code === 0x07)).toBe(
+      false,
+    );
+  });
+  it("an unaligned second part is refused up front", async () => {
+    const dev = new FakeBk7231n();
+    await expect(
+      flashBeken(
+        dev,
+        [
+          { data: new Uint8Array(4096).fill(1), offset: 0x11000 },
+          { data: new Uint8Array(4096).fill(2), offset: 0x20001 },
+        ],
+        () => {},
+        { sleep: async () => {}, cmdTimeoutMs: 5 },
+      ),
+    ).rejects.toThrow(/aligned/);
+    expect(dev.txFrames.some((f) => f.code === 0x0f || f.code === 0x07)).toBe(
+      false,
+    );
+  });
+});

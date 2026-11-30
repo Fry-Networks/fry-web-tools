@@ -43,6 +43,7 @@ import { BootselChooser } from "./flashers/bootsel-chooser";
 import {
   DisplayPreset,
   PRESET_LABELS,
+  defaultPreset,
   lineIOFromPort,
   presetsForChip,
   setDisplayPreset,
@@ -1174,7 +1175,10 @@ export class EwtInstallDialog extends LitElement {
                   .length
               ) {
                 this._screenChip = state.chipFamily;
-                this._screenChoice = "none";
+                this._screenChoice = defaultPreset(
+                  state.chipFamily,
+                  this._manifest.screen_presets,
+                );
                 this._screenMsg = undefined;
                 this._state = "SCREEN";
                 return;
@@ -1369,6 +1373,7 @@ export class EwtInstallDialog extends LitElement {
   }
 
   private async _handleClose() {
+    this._bootsel?.close();
     if (this._client) {
       await this._closeClientWithoutEvents(this._client);
     }

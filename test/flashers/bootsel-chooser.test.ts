@@ -184,3 +184,76 @@ describe("flashPicoFromSerial", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("chooser close and fs fallback reporting", () => {
+  it("close() resolves a pending wait() with cancel and is idempotent", async () => {
+    const c = new BootselChooser({ usb: { requestDevice: vi.fn() } });
+    const p = c.wait();
+    c.close();
+    c.close();
+    expect(await p).toEqual({ kind: "cancel" });
+    await c.connectClick(); // after close: no throw
+  });
+  it("fs fallback announces chipFamily and build so the dialog shows the reboot notice", async () => {
+    const mk = {
+      open: async () => {},
+      close: async () => {},
+      setSignals: async () => {},
+    };
+    const uf2 = buildUf2(
+      new Uint8Array(300).fill(4),
+      0x10000000,
+      UF2_FAMILY.RP2040,
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () =>
+          uf2.buffer.slice(uf2.byteOffset, uf2.byteOffset + uf2.byteLength),
+      })),
+    );
+    const dir = {
+      getFileHandle: async (name: string) =>
+        name === "INFO_UF2.TXT"
+          ? {
+              getFile: async () => ({
+                text: async () => "Board-ID: RPI-RP2\n",
+              }),
+            }
+          : {
+              createWritable: async () => ({
+                write: async () => {},
+                close: async () => {},
+              }),
+            },
+    };
+    const manifest: any = {
+      name: "x",
+      version: "1",
+      builds: [{ chipFamily: "RP2040", parts: [{ path: "p.uf2", offset: 0 }] }],
+    };
+    const seen: { state: string; chip?: string; build?: unknown }[] = [];
+    await flashPicoFromSerial(
+      mk as any,
+      manifest,
+      "http://x/m.json",
+      (s, extra) =>
+        seen.push({
+          state: s.state,
+          chip: extra?.chipFamily,
+          build: extra?.build,
+        }),
+      async () => ({ kind: "fs", dir }),
+      { settleMs: 0 },
+    );
+    expect(seen.at(-1)!.state).toBe("finished");
+    // flash.ts remembers chipFamily/build from this event for the FINISHED state
+    expect(
+      seen.some(
+        (e) => e.state === "initializing" && e.chip === "RP2040" && e.build,
+      ),
+    ).toBe(true);
+    vi.unstubAllGlobals();
+  });
+});

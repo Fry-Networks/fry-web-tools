@@ -5,6 +5,7 @@
 import type { ProgressFn, UsbLike, UsbSetup } from "./types.js";
 import {
   FLASH_BASE,
+  FLASH_MAX,
   RpChip,
   Segment,
   Uf2Error,
@@ -216,13 +217,29 @@ export class Picoboot {
   exitXip() {
     return this.command(PC_EXIT_XIP, { argBytes: 0 });
   }
+  /** Flash window check: safe integers, inside 0x10000000..0x11000000. */
+  private checkFlashRange(what: string, addr: number, size: number) {
+    if (
+      !Number.isSafeInteger(addr) ||
+      !Number.isSafeInteger(size) ||
+      addr < FLASH_BASE ||
+      size <= 0 ||
+      addr + size > FLASH_MAX
+    ) {
+      throw new PicobootError(
+        `${what}: address 0x${addr.toString(16)} size ${size} is outside the flash window`,
+      );
+    }
+  }
   async flashErase(addr: number, size: number) {
+    this.checkFlashRange("Flash erase", addr, size);
     if (addr % FLASH_SECTOR || size % FLASH_SECTOR || size === 0) {
       throw new PicobootError("Flash erase must be 4096-byte aligned");
     }
     await this.command(PC_FLASH_ERASE, { args: [addr, size] });
   }
   async flashWrite(addr: number, data: Uint8Array) {
+    this.checkFlashRange("Flash write", addr, data.length);
     if (addr % FLASH_PAGE || data.length % FLASH_PAGE || data.length === 0) {
       throw new PicobootError("Flash write must be 256-byte page aligned");
     }

@@ -21,6 +21,12 @@ export const presetsForChip = (
     : [];
 };
 
+/** First entry of the manifest's list for the chip ("none" when there is no list). */
+export const defaultPreset = (
+  chipFamily: string | undefined,
+  fromManifest?: Record<string, string[]>,
+): DisplayPreset => presetsForChip(chipFamily, fromManifest)[0] ?? "none";
+
 export const PRESET_LABELS: Record<DisplayPreset, string> = {
   none: "No screen / auto-detect",
   oled: "OLED",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDisplayCommand,
+  defaultPreset,
   presetsForChip,
   setDisplayPreset,
 } from "../../src/flashers/display-preset.js";
@@ -98,5 +99,18 @@ describe("manifest-driven presets", () => {
     expect(presetsForChip("ESP32", { "ESP32-S3": ["none"] })).toEqual([]);
     expect(presetsForChip("ESP32-C3", { ESP32: ["none"] })).toEqual([]);
     expect(presetsForChip("ESP32", { ESP32: [] })).toEqual([]);
+  });
+});
+
+describe("default preset", () => {
+  it("is the first manifest entry, not a hardcoded none", () => {
+    expect(
+      defaultPreset("ESP32-S3", { "ESP32-S3": ["s3tft", "none", "s3cap"] }),
+    ).toBe("s3tft");
+    expect(defaultPreset("ESP32", { ESP32: ["oled", "none"] })).toBe("oled");
+  });
+  it("falls back to none when there is nothing to choose", () => {
+    expect(defaultPreset("ESP32", {})).toBe("none");
+    expect(defaultPreset(undefined)).toBe("none");
   });
 });

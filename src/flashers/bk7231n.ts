@@ -57,6 +57,10 @@ const eq = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
 
 export interface BkOptions {
+  /**
+   * ASSERTION only: the real flash size always comes from the flash id. If
+   * this is given and differs from the detected size, connect() refuses.
+   */
   flashSize?: number;
   /** Allow erase/write below 0x11000 (bootloader). Harness only, never set by the browser UI. */
   allowBootloader?: boolean;
@@ -66,7 +70,9 @@ export interface BkOptions {
 }
 
 export class Bk7231n {
-  flashSize: number;
+  /** Detected from the flash id by connect(); 0 until then. */
+  flashSize = 0;
+  private expectedFlashSize?: number;
   private allowBootloader: boolean;
   private timeout: number;
   private retries: number;
@@ -76,7 +82,7 @@ export class Bk7231n {
     private link: ByteLink,
     opts: BkOptions = {},
   ) {
-    this.flashSize = opts.flashSize ?? 0;
+    this.expectedFlashSize = opts.flashSize;
     this.allowBootloader = opts.allowBootloader ?? false;
     this.timeout = opts.cmdTimeoutMs ?? 2000;
     this.retries = opts.retries ?? 2;
@@ -110,6 +116,14 @@ export class Bk7231n {
     }
   }
 
+  /** Validate a part (offset, byte length rounded up to sectors) before any erase. */
+  assertRange(start: number, length: number) {
+    this.check(start, Math.ceil(length / SECTOR) * SECTOR, true);
+    if (start % SECTOR) {
+      throw new BkError("Image offset must be 4096-byte aligned");
+    }
+  }
+
   /**
    * Wire address of a logical flash offset. Like bk7231tools, EVERY flash
    * offset field (CheckCRC start/end, FlashWrite4K/FlashRead4K start,
@@ -117,7 +131,7 @@ export class Bk7231n {
    *   bk7231tools/serial/protocol.py:137-143 (OFFSET_FIELDS loop in command())
    *   bk7231tools/serial/cmd_ll_chip.py:18-21 (fix_addr: addr + flash_size).
    * Defence in depth: the mirrored address must stay in [flashSize,
-   * 2*flashSize) and below 2^32 (writes/erases: from flashSize + 0x11000 unless
+   * 2*flashSize) and below 2^24 (writes/erases: from flashSize + 0x11000 unless
    * allowBootloader) before it is serialised.
    */
   private addr(a: number, write = false) {
@@ -126,7 +140,7 @@ export class Bk7231n {
       this.flashSize + (write && !this.allowBootloader ? BK7231N_APP_BASE : 0);
     if (
       !Number.isSafeInteger(w) ||
-      w >= 2 ** 32 ||
+      w >= 2 ** 24 ||
       w < lo ||
       w >= 2 * this.flashSize
     ) {
@@ -235,7 +249,13 @@ export class Bk7231n {
     const r = await this.exchange(CMD_GET_MID, u32le(0x9f), true);
     if (r.length < 5 || r[0] !== 0) throw new BkError("Bad flash id reply");
     const id = [r[2], r[3], r[4]];
-    return { id, size: 1 << id[2] };
+    // JEDEC capacity byte = log2(size); only 512 KiB (0x13) .. 16 MiB (0x18)
+    if (id[2] < 0x13 || id[2] > 0x18) {
+      throw new BkError(
+        `Unknown flash id ${id.map((b) => b.toString(16)).join(" ")}: capacity byte out of range`,
+      );
+    }
+    return { id, size: 2 ** id[2] };
   }
 
   async setBaudRate(baud: number) {
@@ -269,7 +289,14 @@ export class Bk7231n {
         `Unexpected chip id 0x${chipId.toString(16)} (expected BK7231N 0x7231c)`,
       );
     }
-    if (!this.flashSize) this.flashSize = (await this.readFlashId()).size;
+    const size = (await this.readFlashId()).size;
+    const want = this.expectedFlashSize;
+    if (want !== undefined && want !== size) {
+      throw new BkError(
+        `Flash size mismatch: the flash id says ${size} bytes, ${want} was asserted`,
+      );
+    }
+    this.flashSize = size;
     return { chipId, flashSize: this.flashSize };
   }
 

@@ -174,3 +174,38 @@ describe("PICOBOOT", () => {
     expect(dev.flash[0]).toBe(1);
   });
 });
+
+describe("PICOBOOT address validation", () => {
+  it("refuses non-integer, negative, wrapped and out-of-window flash addresses and sizes", async () => {
+    const { dev, pb } = await open("RP2040");
+    const n0 = dev.log.length;
+    for (const addr of [
+      0xffe01000,
+      -4096,
+      4096.5,
+      NaN,
+      Infinity,
+      0,
+      0x20000000,
+      0x11000000,
+    ]) {
+      await expect(pb.flashErase(addr, 4096)).rejects.toThrow(
+        /address|window|range/i,
+      );
+      await expect(pb.flashWrite(addr, new Uint8Array(256))).rejects.toThrow(
+        /address|window|range/i,
+      );
+    }
+    for (const size of [NaN, 4096.5, -4096, 2 ** 53]) {
+      await expect(pb.flashErase(FLASH_BASE, size)).rejects.toThrow();
+    }
+    await expect(pb.flashErase(FLASH_BASE + 0x00fff000, 8192)).rejects.toThrow(
+      /window|range/i,
+    );
+    await expect(
+      pb.flashWrite(FLASH_BASE + 0x00ffff00, new Uint8Array(512)),
+    ).rejects.toThrow(/window|range/i);
+    expect(dev.log.length).toBe(n0);
+    await pb.flashErase(FLASH_BASE + 0x00fff000, 4096);
+  });
+});

@@ -126,6 +126,16 @@ export const flashPicoFromSerial = async (
           "This manifest has no RP2040/RP2350 build.",
         );
       }
+      // chipFamily/build make the dialog show the reboot notice at the end
+      // (and not take the Espressif port.open + Improv path)
+      emit(
+        {
+          state: FlashStateType.INITIALIZING,
+          message: `Copying the UF2 for ${build.chipFamily}`,
+          details: { done: true },
+        },
+        { chipFamily: build.chipFamily, build },
+      );
       const parts = await fetchParts(build, manifestPath);
       emit({
         state: FlashStateType.PREPARING,

@@ -1,10 +1,14 @@
 # Weekly merge of esphome/esp-web-tools main into this fork.
 #
-# Never pushes to main. A clean merge is tested and built IN THIS JOB (a PR
-# opened with GITHUB_TOKEN does not trigger other workflows, so this job is the
-# gate) and then pushed to sync/upstream-<date> with a PR. A conflicting merge
-# is aborted; a draft PR with a CONFLICTS.md note (no conflict markers) lists
-# the files and the job fails so it shows up red. Issues are disabled on
+# Never pushes to main. Two jobs: "test" merges, installs, tests and builds
+# with a read-only token and no persisted credentials (npm ci runs upstream
+# and dependency code, so it never sees a write token). "publish" has the
+# write token, re-does the identical merge of the same two commits, checks the
+# resulting tree equals the tested tree, and pushes sync/upstream-<date> with
+# an explicit token in that one step. A PR opened with GITHUB_TOKEN does not
+# trigger other workflows, so the test job is the gate. A conflicting merge is
+# aborted; a draft PR with a CONFLICTS.md note (no conflict markers) lists the
+# files and the publish job fails so it shows up red. Issues are disabled on
 # forks, which is why a PR is used.
 #
 # Repo setting needed once: Settings > Actions > General > "Allow GitHub
@@ -17,18 +21,27 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: upstream-sync
   cancel-in-progress: false
 
 jobs:
-  sync:
-    name: Merge upstream
+  test:
+    name: Merge and test upstream
     if: github.repository != 'esphome/esp-web-tools'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      usha: ${{ steps.plan.outputs.usha }}
+      msha: ${{ steps.plan.outputs.msha }}
+      date: ${{ steps.plan.outputs.date }}
+      conflict: ${{ steps.merge.outputs.conflict }}
+      tree: ${{ steps.merge.outputs.tree }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -37,85 +50,35 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
-      - name: Fetch upstream
-        id: fetch
+      - name: Plan
+        id: plan
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream https://github.com/esphome/esp-web-tools.git
           git fetch upstream main
-          if git merge-base --is-ancestor upstream/main origin/main; then
-            echo "uptodate=true" >> "$GITHUB_OUTPUT"
+          echo "usha=$(git rev-parse upstream/main)" >> "$GITHUB_OUTPUT"
+          echo "msha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "action=none" >> "$GITHUB_OUTPUT"
             echo "Already up to date with upstream." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "uptodate=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          echo "usha=$(git rev-parse --short upstream/main)" >> "$GITHUB_OUTPUT"
-      - name: Skip when a sync PR is already open
-        id: open
-        if: steps.fetch.outputs.uptodate == 'false'
-        run: |
           n=$(gh pr list --state open --json headRefName --jq '[.[] | select(.headRefName | startswith("sync/upstream-"))] | length')
-          echo "open=$n" >> "$GITHUB_OUTPUT"
           if [ "$n" != "0" ]; then
+            echo "action=none" >> "$GITHUB_OUTPUT"
             echo "A sync PR is already open; not opening another." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "action=merge" >> "$GITHUB_OUTPUT"
           fi
       - name: Merge upstream/main
         id: merge
-        if: steps.fetch.outputs.uptodate == 'false' && steps.open.outputs.open == '0'
-        run: |
-          date=$(date -u +%Y%m%d)
-          echo "date=$date" >> "$GITHUB_OUTPUT"
-          git show origin/main:package.json > "$RUNNER_TEMP/fork-package.json"
-          git checkout -B "sync/upstream-$date" origin/main
-          if git merge --no-ff --no-edit -m "Merge upstream esphome/esp-web-tools main (${{ steps.fetch.outputs.usha }})" upstream/main; then
-            echo "conflict=false" >> "$GITHUB_OUTPUT"
-          else
-            git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts.txt"
-            # package.json / package-lock.json only clash on name+version: keep the
-            # fork identity and take everything else from upstream.
-            if ! grep -qvxE 'package(-lock)?\.json' "$RUNNER_TEMP/conflicts.txt"; then
-              git checkout --theirs package.json package-lock.json
-              node script/fry-keep-identity.mjs "$RUNNER_TEMP/fork-package.json"
-              git add package.json package-lock.json
-              git commit --no-edit
-              echo "conflict=false" >> "$GITHUB_OUTPUT"
-            else
-              git merge --abort
-              echo "conflict=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
-      - name: Open a draft PR describing the conflicts
-        if: steps.merge.outputs.conflict == 'true'
-        run: |
-          branch="sync/upstream-${{ steps.merge.outputs.date }}-conflict"
-          git checkout -B "$branch" origin/main
-          {
-            echo "# Upstream sync conflict"
-            echo
-            echo "Merging upstream esphome/esp-web-tools main (${{ steps.fetch.outputs.usha }}) into main conflicts in:"
-            echo
-            sed 's/^/- /' "$RUNNER_TEMP/conflicts.txt"
-            echo
-            echo "Resolve locally: git fetch upstream && git merge upstream/main, fix the files above, run npm ci && npm test && npm run build."
-          } > CONFLICTS.md
-          git add CONFLICTS.md
-          git commit -m "Record upstream sync conflict"
-          git push origin "$branch"
-          {
-            echo "## Upstream sync conflict"
-            echo
-            sed 's/^/- /' "$RUNNER_TEMP/conflicts.txt"
-          } >> "$GITHUB_STEP_SUMMARY"
-          gh pr create --draft --base main --head "$branch" \
-            --title "Upstream sync conflict (${{ steps.fetch.outputs.usha }})" \
-            --body-file CONFLICTS.md
-          echo "Upstream merge has conflicts, see the draft PR." >&2
-          exit 1
+        if: steps.plan.outputs.action == 'merge'
+        run: bash script/fry-sync-merge.sh "${{ steps.plan.outputs.usha }}" "${{ steps.plan.outputs.date }}" "${{ steps.plan.outputs.msha }}"
       - name: Install dependencies
         if: steps.merge.outputs.conflict == 'false'
         run: npm ci
@@ -125,11 +88,76 @@ jobs:
       - name: Build
         if: steps.merge.outputs.conflict == 'false'
         run: npm run build
+
+  publish:
+    name: Push branch and open the PR
+    needs: test
+    if: needs.test.outputs.action == 'merge'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.test.outputs.msha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+      - name: Re-create the tested merge
+        id: merge
+        run: bash script/fry-sync-merge.sh "${{ needs.test.outputs.usha }}" "${{ needs.test.outputs.date }}" "${{ needs.test.outputs.msha }}"
+      - name: Check the tree is the tested tree
+        if: steps.merge.outputs.conflict == 'false'
+        run: |
+          if [ "${{ steps.merge.outputs.tree }}" != "${{ needs.test.outputs.tree }}" ]; then
+            echo "Merged tree differs from the tested tree, not pushing." >&2
+            exit 1
+          fi
       - name: Push branch and open the PR
         if: steps.merge.outputs.conflict == 'false'
         run: |
-          branch="sync/upstream-${{ steps.merge.outputs.date }}"
-          git push origin "$branch"
+          branch="sync/upstream-${{ needs.test.outputs.date }}"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push "https://github.com/${{ github.repository }}.git" "$branch"
           gh pr create --base main --head "$branch" \
-            --title "Sync upstream esphome/esp-web-tools (${{ steps.fetch.outputs.usha }})" \
-            --body "Clean merge of upstream main. npm ci, npm test and npm run build passed in the sync job (PRs opened with GITHUB_TOKEN do not trigger the other workflows)."
+            --title "Sync upstream esphome/esp-web-tools (${{ needs.test.outputs.usha }})" \
+            --body "Clean merge of upstream main. npm ci, npm test and npm run build passed in the test job (PRs opened with GITHUB_TOKEN do not trigger the other workflows)."
+      - name: Open a draft PR describing the conflicts
+        if: steps.merge.outputs.conflict == 'true'
+        run: |
+          branch="sync/upstream-${{ needs.test.outputs.date }}-conflict"
+          git checkout -B "$branch" "${{ needs.test.outputs.msha }}"
+          {
+            echo "# Upstream sync conflict"
+            echo
+            echo "Merging upstream esphome/esp-web-tools main (${{ needs.test.outputs.usha }}) into main conflicts in:"
+            echo
+            sed 's/^/- /' "$RUNNER_TEMP/conflicts.txt"
+            echo
+            echo "Resolve locally: git fetch upstream && git merge upstream/main, fix the files above, run npm ci && npm test && npm run build."
+          } > CONFLICTS.md
+          git add CONFLICTS.md
+          git commit -m "Record upstream sync conflict"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push "https://github.com/${{ github.repository }}.git" "$branch"
+          {
+            echo "## Upstream sync conflict"
+            echo
+            sed 's/^/- /' "$RUNNER_TEMP/conflicts.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+          gh pr create --draft --base main --head "$branch" \
+            --title "Upstream sync conflict (${{ needs.test.outputs.usha }})" \
+            --body-file CONFLICTS.md
+          echo "Upstream merge has conflicts, see the draft PR." >&2
+          exit 1

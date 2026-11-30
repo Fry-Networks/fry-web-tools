@@ -78,4 +78,9 @@ export class BootselChooser {
   cancel() {
     this.done({ kind: "cancel" });
   }
+
+  /** The dialog was closed: resolve a pending wait() so the flow cannot hang. */
+  close() {
+    this.cancel();
+  }
 }

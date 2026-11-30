@@ -356,3 +356,65 @@ describe("BK7231N bounds (wraparound defence)", () => {
     expect(dev.txFrames).toHaveLength(0);
   });
 });
+
+describe("BK7231N flash size comes only from the flash id", () => {
+  const MIB = 1024 * 1024;
+  const frames = (dev: FakeBk7231n) =>
+    dev.txFrames.filter((f) => f.code === 0x0f || f.code === 0x07);
+  it("refuses a caller-asserted size that differs from the id (2 MiB id vs 0xFF0000)", async () => {
+    const dev = new FakeBk7231n(2 * MIB);
+    const bk = new Bk7231n(dev, {
+      flashSize: 0xff0000,
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+    });
+    await expect(bk.connect()).rejects.toThrow(/flash size/i);
+    await expect(bk.eraseSector(0x11000)).rejects.toThrow();
+    expect(frames(dev)).toHaveLength(0);
+  });
+  it("accepts an assertion that matches the id", async () => {
+    const dev = new FakeBk7231n(2 * MIB);
+    const bk = new Bk7231n(dev, {
+      flashSize: 2 * MIB,
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+    });
+    expect((await bk.connect()).flashSize).toBe(2 * MIB);
+  });
+  it("refuses unknown or out-of-range flash ids", async () => {
+    for (const cap of [0x00, 0x12, 0x19, 0xff, 0x7f]) {
+      const dev = new FakeBk7231n(2 * MIB);
+      dev.flashId = [0xc8, 0x40, cap];
+      const bk = new Bk7231n(dev, { sleep: async () => {}, cmdTimeoutMs: 5 });
+      await expect(bk.connect()).rejects.toThrow(/flash/i);
+      await expect(bk.eraseSector(0x11000)).rejects.toThrow();
+      expect(frames(dev)).toHaveLength(0);
+    }
+  });
+  it("refuses a non-power-of-two asserted size even when it is below the id size", async () => {
+    const dev = new FakeBk7231n(2 * MIB);
+    const bk = new Bk7231n(dev, {
+      flashSize: 3 * MIB,
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+    });
+    await expect(bk.connect()).rejects.toThrow(/flash size/i);
+    expect(frames(dev)).toHaveLength(0);
+  });
+  it("wire addresses must stay below 2^24 (16 MiB flash is refused for write/erase)", async () => {
+    const dev = new FakeBk7231n(16 * MIB);
+    const bk = new Bk7231n(dev, { sleep: async () => {}, cmdTimeoutMs: 5 });
+    await bk.connect();
+    await expect(bk.eraseSector(0x11000)).rejects.toThrow(/wire|range/i);
+    expect(frames(dev)).toHaveLength(0);
+  });
+  it("assertRange refuses every bad part before anything is erased", async () => {
+    const dev = new FakeBk7231n(2 * MIB);
+    const bk = new Bk7231n(dev, { sleep: async () => {}, cmdTimeoutMs: 5 });
+    await bk.connect();
+    expect(() => bk.assertRange(0x11000, 4096)).not.toThrow();
+    expect(() => bk.assertRange(0x11001, 4096)).toThrow(/aligned/);
+    expect(() => bk.assertRange(2 * MIB, 4096)).toThrow();
+    expect(() => bk.assertRange(0x10000, 4096)).toThrow(/bootloader/);
+  });
+});

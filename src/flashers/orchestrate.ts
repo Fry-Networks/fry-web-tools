@@ -116,6 +116,8 @@ export const flashBeken = async (
   const bk = new Bk7231n(link, opts);
   progress("Linking with BK7231N...");
   await bk.connect({ baud: opts.baud, tries: 50 });
+  // every part against the detected flash before the first erase: no partial installs
+  for (const p of parts) bk.assertRange(p.offset, p.data.length);
   const total = parts.reduce((a, p) => a + p.data.length, 0);
   let done = 0;
   for (const p of parts) {
