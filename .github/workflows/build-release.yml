@@ -18,7 +18,8 @@ permissions: {}
 jobs:
   find-draft:
     name: Find draft
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main')
+    # Fry fork: needs the ESPHome GitHub App secrets, upstream only.
+    if: github.repository == 'esphome/esp-web-tools' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     permissions: {}
     outputs:

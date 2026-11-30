@@ -1,5 +1,20 @@
 # ESP Web Tools
 
+## Fry Networks fork
+
+This is the Fry Networks fork of [esphome/esp-web-tools](https://github.com/esphome/esp-web-tools) (Apache-2.0, copyright the ESPHome authors, see `LICENSE` and `NOTICE`). It keeps the upstream install flow and adds:
+
+- **RP2040 / RP2350 (Pico W, Pico 2 W)** through WebUSB PICOBOOT, with a `showDirectoryPicker` UF2 copy as fallback. A Pico running firmware is put into BOOTSEL with the 1200-baud touch, then the dialog shows a "Connect Pico (BOOTSEL)" button (its own click opens the WebUSB picker) and, if WebUSB is missing or the picker is cancelled, a UF2 copy button. Manifest `chipFamily`: `RP2040`, `RP2350`; parts are a `.uf2` (offset 0) or a raw `.bin` at `0x10000000`.
+- **BK7231N** through the WebSerial BootROM UART protocol (link check, chip id, baud switch, 4 KiB erase/write with CRC check, reboot). Manifest `chipFamily`: `BK7231N`; the part is the raw app image (for example `.rbl`) at offset `0x11000`. Offsets below `0x11000` (bootloader) and `.uf2` parts are rejected; backups can still read the whole flash. The flash size is read from the flash id only (512 KiB to 16 MiB, power of two); an asserted size (harness `--flash-size`) must match it, and every part is range- and alignment-checked against it before the first erase. All offsets and lengths must be safe integers inside the flash (`offset + length <= flash size`, no 32-bit wraparound). The BK probe only runs after the Espressif ROM sync has failed AND the manifest has a BK7231N build. That is not proof the device is not Espressif: an Espressif board whose ROM sync fails (wrong boot mode, bad cable, busy port) can still receive the BK link-check frames and the RTS/DTR reset pulses. Nothing is erased or written unless the BK chip id answers as 0x7231c. Pico UF2 blocks with the NOT_MAIN_FLASH flag, or targets outside the chip's flash window (2 MiB RP2040, 4 MiB RP2350), and raw `.bin` parts beyond that window are refused before the first erase.
+- **Screen preset chooser**: when the manifest has a `"screen_presets": {"<chipFamily>": ["none","oled","cyd",...]}` entry for the installed ESP32 or ESP32-S3, the install ends with a "Select your screen" step offering exactly that list (plus Skip) and sending `FRY+DISPLAY=<name>` over USB serial. No entry, no chooser.
+- **Auto-update**: Dependabot (weekly, grouped), `upstream-sync.yml` (weekly merge of upstream `main` into a `sync/upstream-<date>` PR; a read-only `test` job runs npm ci/test/build, a separate `publish` job holds the write token and pushes the same tree) and `fry-ci.yml`. Upstream's publish, release and Pages workflows are guarded to run only in `esphome/esp-web-tools`.
+
+The new code lives in `src/flashers/`; upstream files only carry small hooks (`src/const.ts`, `src/flash.ts`, `src/install-dialog.ts`).
+
+### Linux and WebUSB
+
+Chrome needs permission to open the Pico in BOOTSEL mode (`2e8a:0003` RP2040, `2e8a:000f` RP2350). Install the udev rules that ship with picotool (`99-picotool.rules`), or add a rule such as `SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003|000f", TAG+="uaccess"`, then run `sudo udevadm control --reload-rules && sudo udevadm trigger`. Chrome on Linux can reach the Pico's normal serial port without extra rules only when your user is in the `dialout` (or `uucp`) group.
+
 Allow flashing ESPHome or other ESP-based firmwares via the browser. Will automatically detect the board type and select a supported firmware. [See website for full documentation.](https://esphome.github.io/esp-web-tools/)
 
 ```html

@@ -7,6 +7,7 @@ import {
   FlashStateType,
 } from "./const";
 import { sleep } from "./util/sleep";
+import type { BootselChoice } from "./flashers/bootsel-chooser";
 
 /**
  * Perform a hard reset using esploader's chip-specific reset logic.
@@ -25,6 +26,8 @@ export const flash = async (
   manifestPath: string,
   manifest: Manifest,
   eraseFirst: boolean,
+  // Fry fork: UI hooks of the install dialog (optional).
+  hooks?: { chooseBootsel?: () => Promise<BootselChoice> },
 ) => {
   let build: Build | undefined;
   let chipFamily: Build["chipFamily"];
@@ -37,6 +40,16 @@ export const flash = async (
       chipFamily,
     });
 
+  // Fry fork: lets the non-Espressif flashers report through the same events.
+  const emitExtra = (
+    stateUpdate: FlashState,
+    extra?: { chipFamily?: Build["chipFamily"]; build?: Build },
+  ) => {
+    if (extra?.chipFamily) chipFamily = extra.chipFamily;
+    if (extra?.build) build = extra.build;
+    fireStateEvent(stateUpdate);
+  };
+
   const transport = new Transport(port);
 
   const portInfo = port.getInfo();
@@ -45,6 +58,34 @@ export const flash = async (
     portInfo.usbVendorId === 0x303a &&
     portInfo.usbProductId !== undefined &&
     [0x1001, 0x1002, 0x1003, 0x0002, 0x0003].includes(portInfo.usbProductId);
+
+  // Fry fork: a Raspberry Pi RP2 running firmware is not an esptool target.
+  if (
+    portInfo &&
+    portInfo.usbVendorId === 0x2e8a &&
+    manifest.builds.some(
+      (b) => b.chipFamily === "RP2040" || b.chipFamily === "RP2350",
+    )
+  ) {
+    const { flashPicoFromSerial } = await import("./flashers/web-flow");
+    await flashPicoFromSerial(
+      port,
+      manifest,
+      manifestPath,
+      emitExtra,
+      hooks?.chooseBootsel ??
+        (async () => ({
+          kind: "usb",
+          device: await (navigator as any).usb.requestDevice({
+            filters: [
+              { vendorId: 0x2e8a, productId: 0x0003 },
+              { vendorId: 0x2e8a, productId: 0x000f },
+            ],
+          }),
+        })),
+    );
+    return;
+  }
 
   const esploader = new ESPLoader({
     transport,
@@ -66,6 +107,29 @@ export const flash = async (
     await esploader.flashId();
   } catch (err: any) {
     console.error(err);
+    // Fry fork: a manifest with a BK7231N build gets a Beken probe before giving up.
+    if (manifest.builds.some((b) => b.chipFamily === "BK7231N")) {
+      await transport.disconnect();
+      const { flashBekenAfterEspFailure } = await import("./flashers/web-flow");
+      if (
+        await flashBekenAfterEspFailure(
+          port,
+          err,
+          manifest,
+          manifestPath,
+          emitExtra,
+        )
+      ) {
+        return;
+      }
+      fireStateEvent({
+        state: FlashStateType.ERROR,
+        message:
+          "Failed to initialize. Try resetting your device or holding the BOOT button while clicking INSTALL.",
+        details: { error: FlashError.FAILED_INITIALIZING, details: err },
+      });
+      return;
+    }
     fireStateEvent({
       state: FlashStateType.ERROR,
       message:

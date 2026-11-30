@@ -39,6 +39,14 @@ import {
   PortNotReady,
 } from "@improv-wifi/serial-sdk/dist/const";
 import { flash } from "./flash";
+import { BootselChooser } from "./flashers/bootsel-chooser";
+import {
+  DisplayPreset,
+  PRESET_LABELS,
+  defaultPreset,
+  applyDisplayPreset,
+  presetsForChip,
+} from "./flashers/display-preset";
 import { ScreenWakeLock } from "./util/wake-lock";
 import { textDownload } from "./util/file-download";
 import { fireEvent } from "./util/fire-event";
@@ -98,8 +106,23 @@ export class EwtInstallDialog extends LitElement {
   @state() private _client?: ImprovSerial | null;
 
   @state() private _state:
-    "ERROR" | "DASHBOARD" | "PROVISION" | "INSTALL" | "ASK_ERASE" | "LOGS" =
-    "DASHBOARD";
+    | "ERROR"
+    | "DASHBOARD"
+    | "PROVISION"
+    | "INSTALL"
+    | "ASK_ERASE"
+    | "LOGS"
+    | "SCREEN" = "DASHBOARD";
+
+  // Fry fork: Pico BOOTSEL two-step (buttons) and the post-install reboot notice.
+  @state() private _bootsel?: BootselChooser;
+  @state() private _rebootNotice = false;
+
+  // Fry fork: screen preset chooser shown after an ESP32/ESP32-S3 install.
+  @state() private _screenChip?: string;
+  @state() private _screenChoice: DisplayPreset = "none";
+  @state() private _screenBusy = false;
+  @state() private _screenMsg?: string;
 
   @state() private _installErase = false;
   @state() private _installConfirmed = false;
@@ -143,15 +166,20 @@ export class EwtInstallDialog extends LitElement {
     if (
       this._client === undefined &&
       this._state !== "INSTALL" &&
-      this._state !== "LOGS"
+      this._state !== "LOGS" &&
+      this._state !== "SCREEN"
     ) {
       if (this._error) {
         [heading, content] = this._renderError(this._error);
       } else {
         content = this._renderProgress("Connecting");
       }
+    } else if (this._state === "INSTALL" && this._bootsel) {
+      [heading, content] = this._renderBootsel(this._bootsel);
     } else if (this._state === "INSTALL") {
       [heading, content, allowClosing] = this._renderInstall();
+    } else if (this._state === "SCREEN") {
+      [heading, content] = this._renderScreen();
     } else if (this._state === "ASK_ERASE") {
       [heading, content] = this._renderAskErase();
     } else if (this._state === "ERROR") {
@@ -759,26 +787,39 @@ export class EwtInstallDialog extends LitElement {
     } else if (this._installState.state === FlashStateType.FINISHED) {
       heading = undefined;
       const supportsImprov = this._client !== null;
-      content = html`
-        <ewt-page-message
-          slot="content"
-          .icon=${OK_ICON}
-          label="Installation complete!"
-        ></ewt-page-message>
+      content = this._rebootNotice
+        ? html`
+            <ewt-page-message
+              slot="content"
+              .icon=${OK_ICON}
+              label="Installation complete! The board is rebooting into the new firmware."
+            ></ewt-page-message>
+            <div slot="actions">
+              <ew-text-button @click=${() => this._closeDialog()}>
+                Close
+              </ew-text-button>
+            </div>
+          `
+        : html`
+            <ewt-page-message
+              slot="content"
+              .icon=${OK_ICON}
+              label="Installation complete!"
+            ></ewt-page-message>
 
-        <div slot="actions">
-          <ew-text-button
-            @click=${() => {
-              this._state =
-                supportsImprov && this._installErase
-                  ? "PROVISION"
-                  : "DASHBOARD";
-            }}
-          >
-            Next
-          </ew-text-button>
-        </div>
-      `;
+            <div slot="actions">
+              <ew-text-button
+                @click=${() => {
+                  this._state =
+                    supportsImprov && this._installErase
+                      ? "PROVISION"
+                      : "DASHBOARD";
+                }}
+              >
+                Next
+              </ew-text-button>
+            </div>
+          `;
     } else if (this._installState.state === FlashStateType.ERROR) {
       heading = "Installation failed";
       content = html`
@@ -1099,6 +1140,7 @@ export class EwtInstallDialog extends LitElement {
   private async _confirmInstall() {
     this._installConfirmed = true;
     this._installState = undefined;
+    this._rebootNotice = false;
     if (this._client) {
       await this._closeClientWithoutEvents(this._client);
     }
@@ -1111,11 +1153,37 @@ export class EwtInstallDialog extends LitElement {
       (state) => {
         this._installState = state;
 
-        if (state.state === FlashStateType.FINISHED) {
+        if (
+          state.state === FlashStateType.FINISHED &&
+          (state.chipFamily === "RP2040" ||
+            state.chipFamily === "RP2350" ||
+            state.chipFamily === "BK7231N")
+        ) {
+          // These boards reboot into the new firmware and there is no Improv:
+          // do not reopen the (possibly re-enumerated) port.
+          this._client = null;
+          this._rebootNotice = true;
+          this.requestUpdate();
+        } else if (state.state === FlashStateType.FINISHED) {
           sleep(100)
             // Flashing closes the port
             .then(() => this.port.open({ baudRate: 115200, bufferSize: 8192 }))
-            .then(() => this._initialize(true))
+            .then(() => {
+              if (
+                presetsForChip(state.chipFamily, this._manifest.screen_presets)
+                  .length
+              ) {
+                this._screenChip = state.chipFamily;
+                this._screenChoice = defaultPreset(
+                  state.chipFamily,
+                  this._manifest.screen_presets,
+                );
+                this._screenMsg = undefined;
+                this._state = "SCREEN";
+                return;
+              }
+              return this._initialize(true);
+            })
             .then(() => this.requestUpdate());
         } else if (state.state === FlashStateType.ERROR) {
           sleep(100)
@@ -1127,7 +1195,129 @@ export class EwtInstallDialog extends LitElement {
       this.manifestPath,
       this._manifest,
       this._installErase,
+      { chooseBootsel: this._chooseBootsel },
     ).finally(() => this._wakeLock.release());
+  }
+
+  private _chooseBootsel = async () => {
+    const w = window as any;
+    const chooser = new BootselChooser(
+      {
+        usb: "usb" in navigator ? (navigator as any).usb : undefined,
+        showDirectoryPicker:
+          typeof w.showDirectoryPicker === "function"
+            ? w.showDirectoryPicker.bind(w)
+            : undefined,
+      },
+      () => this.requestUpdate(),
+    );
+    this._bootsel = chooser;
+    try {
+      return await chooser.wait();
+    } finally {
+      this._bootsel = undefined;
+    }
+  };
+
+  _renderBootsel(c: BootselChooser): [string | undefined, TemplateResult] {
+    return [
+      "Connect your Pico",
+      html`
+        <div slot="content">
+          The board is rebooting into BOOTSEL mode.
+          ${
+            c.usbAvailable
+              ? html`Click <b>Connect Pico (BOOTSEL)</b> and pick the "RP2 Boot"
+                  device.`
+              : html`This browser has no WebUSB, copy the UF2 to the RPI-RP2
+                drive instead.`
+          }
+          ${c.message ? html`<p>${c.message}</p>` : ""}
+        </div>
+        <div slot="actions">
+          <ew-text-button @click=${() => c.cancel()}>Cancel</ew-text-button>
+          ${
+            c.showFallback && c.fsAvailable
+              ? html`<ew-text-button @click=${() => c.fsClick()}>
+                  Copy UF2 to the RPI-RP2 drive
+                </ew-text-button>`
+              : ""
+          }
+          ${
+            c.usbAvailable
+              ? html`<ew-text-button @click=${() => c.connectClick()}>
+                  Connect Pico (BOOTSEL)
+                </ew-text-button>`
+              : ""
+          }
+        </div>
+      `,
+    ];
+  }
+
+  _renderScreen(): [string | undefined, TemplateResult] {
+    const presets = presetsForChip(
+      this._screenChip,
+      this._manifest.screen_presets,
+    );
+    const finish = async () => {
+      this._state = "INSTALL";
+      await this._initialize(true);
+      this.requestUpdate();
+    };
+    const apply = async () => {
+      this._screenBusy = true;
+      this._screenMsg = undefined;
+      try {
+        // the serial locks are released inside applyDisplayPreset, before
+        // finish() lets Improv take the streams
+        const res = await applyDisplayPreset(this.port, this._screenChoice);
+        if (res.ok) {
+          this._screenMsg = "Saved. The board is restarting...";
+          await sleep(1500);
+          this._screenBusy = false;
+          await finish();
+          return;
+        }
+        this._screenMsg = res.timeout
+          ? res.reason
+          : `The board refused: ${res.reason}`;
+      } catch (err: any) {
+        this._screenMsg = err.message;
+      }
+      this._screenBusy = false;
+    };
+    return [
+      "Select your screen",
+      html`
+        <div slot="content">
+          Which screen does this board have?
+          ${presets.map(
+            (p) => html`
+              <label style="display: block; margin: 8px 0">
+                <input
+                  type="radio"
+                  name="fry-screen"
+                  .checked=${this._screenChoice === p}
+                  ?disabled=${this._screenBusy}
+                  @change=${() => (this._screenChoice = p)}
+                />
+                ${PRESET_LABELS[p]}
+              </label>
+            `,
+          )}
+          ${this._screenMsg ? html`<p>${this._screenMsg}</p>` : ""}
+        </div>
+        <div slot="actions">
+          <ew-text-button ?disabled=${this._screenBusy} @click=${finish}>
+            Skip
+          </ew-text-button>
+          <ew-text-button ?disabled=${this._screenBusy} @click=${apply}>
+            Apply
+          </ew-text-button>
+        </div>
+      `,
+    ];
   }
 
   private async _doProvision() {
@@ -1181,6 +1371,7 @@ export class EwtInstallDialog extends LitElement {
   }
 
   private async _handleClose() {
+    this._bootsel?.close();
     if (this._client) {
       await this._closeClientWithoutEvents(this._client);
     }

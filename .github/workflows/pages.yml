@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   deploy:
+    # Fry fork: upstream website and analytics only.
+    if: github.repository == 'esphome/esp-web-tools'
     runs-on: ubuntu-latest
 
     environment:
