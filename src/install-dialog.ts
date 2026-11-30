@@ -39,6 +39,13 @@ import {
   PortNotReady,
 } from "@improv-wifi/serial-sdk/dist/const";
 import { flash } from "./flash";
+import {
+  DisplayPreset,
+  PRESET_LABELS,
+  lineIOFromPort,
+  presetsForChip,
+  setDisplayPreset,
+} from "./flashers/display-preset";
 import { ScreenWakeLock } from "./util/wake-lock";
 import { textDownload } from "./util/file-download";
 import { fireEvent } from "./util/fire-event";
@@ -98,8 +105,19 @@ export class EwtInstallDialog extends LitElement {
   @state() private _client?: ImprovSerial | null;
 
   @state() private _state:
-    "ERROR" | "DASHBOARD" | "PROVISION" | "INSTALL" | "ASK_ERASE" | "LOGS" =
-    "DASHBOARD";
+    | "ERROR"
+    | "DASHBOARD"
+    | "PROVISION"
+    | "INSTALL"
+    | "ASK_ERASE"
+    | "LOGS"
+    | "SCREEN" = "DASHBOARD";
+
+  // Fry fork: screen preset chooser shown after an ESP32/ESP32-S3 install.
+  @state() private _screenChip?: string;
+  @state() private _screenChoice: DisplayPreset = "none";
+  @state() private _screenBusy = false;
+  @state() private _screenMsg?: string;
 
   @state() private _installErase = false;
   @state() private _installConfirmed = false;
@@ -143,7 +161,8 @@ export class EwtInstallDialog extends LitElement {
     if (
       this._client === undefined &&
       this._state !== "INSTALL" &&
-      this._state !== "LOGS"
+      this._state !== "LOGS" &&
+      this._state !== "SCREEN"
     ) {
       if (this._error) {
         [heading, content] = this._renderError(this._error);
@@ -152,6 +171,8 @@ export class EwtInstallDialog extends LitElement {
       }
     } else if (this._state === "INSTALL") {
       [heading, content, allowClosing] = this._renderInstall();
+    } else if (this._state === "SCREEN") {
+      [heading, content] = this._renderScreen();
     } else if (this._state === "ASK_ERASE") {
       [heading, content] = this._renderAskErase();
     } else if (this._state === "ERROR") {
@@ -1115,7 +1136,19 @@ export class EwtInstallDialog extends LitElement {
           sleep(100)
             // Flashing closes the port
             .then(() => this.port.open({ baudRate: 115200, bufferSize: 8192 }))
-            .then(() => this._initialize(true))
+            .then(() => {
+              if (
+                this._manifest.fry_display_presets &&
+                presetsForChip(state.chipFamily).length
+              ) {
+                this._screenChip = state.chipFamily;
+                this._screenChoice = "none";
+                this._screenMsg = undefined;
+                this._state = "SCREEN";
+                return;
+              }
+              return this._initialize(true);
+            })
             .then(() => this.requestUpdate());
         } else if (state.state === FlashStateType.ERROR) {
           sleep(100)
@@ -1128,6 +1161,69 @@ export class EwtInstallDialog extends LitElement {
       this._manifest,
       this._installErase,
     ).finally(() => this._wakeLock.release());
+  }
+
+  _renderScreen(): [string | undefined, TemplateResult] {
+    const presets = presetsForChip(this._screenChip);
+    const finish = async () => {
+      this._state = "INSTALL";
+      await this._initialize(true);
+      this.requestUpdate();
+    };
+    const apply = async () => {
+      this._screenBusy = true;
+      this._screenMsg = undefined;
+      const io = lineIOFromPort(this.port);
+      try {
+        const res = await setDisplayPreset(io, this._screenChoice);
+        if (res.ok) {
+          this._screenMsg = "Saved. The board is restarting...";
+          await sleep(1500);
+          this._screenBusy = false;
+          await finish();
+          return;
+        }
+        this._screenMsg = res.timeout
+          ? res.reason
+          : `The board refused: ${res.reason}`;
+      } catch (err: any) {
+        this._screenMsg = err.message;
+      } finally {
+        await io.close();
+      }
+      this._screenBusy = false;
+    };
+    return [
+      "Select your screen",
+      html`
+        <div slot="content">
+          Which screen does this board have?
+          ${presets.map(
+            (p) => html`
+              <label style="display: block; margin: 8px 0">
+                <input
+                  type="radio"
+                  name="fry-screen"
+                  .checked=${this._screenChoice === p}
+                  ?disabled=${this._screenBusy}
+                  @change=${() => (this._screenChoice = p)}
+                />
+                ${PRESET_LABELS[p]}
+              </label>
+            `,
+          )}
+          ${this._screenMsg ? html`<p>${this._screenMsg}</p>` : ""}
+        </div>
+        <div slot="actions">
+          <ew-text-button ?disabled=${this._screenBusy} @click=${finish}>
+            Skip
+          </ew-text-button>
+          <ew-text-button ?disabled=${this._screenBusy} @click=${apply}>
+            Apply
+          </ew-text-button>
+        </div>
+      `,
+    ];
   }
 
   private async _doProvision() {

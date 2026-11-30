@@ -32,7 +32,11 @@ export interface Build {
     | "ESP32-P4"
     | "ESP32-S2"
     | "ESP32-S3"
-    | "ESP8266";
+    | "ESP8266"
+    // Fry fork: non-Espressif families, see src/flashers/
+    | "RP2040"
+    | "RP2350"
+    | "BK7231N";
   parts: {
     path: string;
     offset: number;
@@ -56,6 +60,11 @@ export interface Manifest {
   new_install_prompt_erase?: boolean;
   /* Time to wait to detect Improv Wi-Fi. Set to 0 to disable. */
   new_install_improv_wait_time?: number;
+  /**
+   * Fry fork: after installing an ESP32/ESP32-S3 build, ask which screen the
+   * board has and send it to the firmware (FRY+DISPLAY=<name>).
+   */
+  fry_display_presets?: boolean;
   builds: Build[];
 }
 
