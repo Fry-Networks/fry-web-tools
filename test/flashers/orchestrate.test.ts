@@ -126,3 +126,120 @@ describe("validateBekenParts (manifest pre-flight)", () => {
     ).toThrow();
   });
 });
+
+describe("validateBekenParts bounds", () => {
+  it("rejects wrapped, negative, fractional and NaN offsets and oversize parts", () => {
+    for (const offset of [0xffe01000, -1, 1.5, NaN, Infinity, 2 ** 40]) {
+      expect(() =>
+        validateBekenParts([{ path: "a.rbl", offset }], true),
+      ).toThrow();
+      expect(() => validateBekenParts([{ path: "a.rbl", offset }])).toThrow();
+    }
+    expect(() =>
+      validateBekenParts([{ offset: 0xff0000, data: new Uint8Array(0x20000) }]),
+    ).toThrow(/16 MiB|beyond/i);
+    expect(() =>
+      validateBekenParts([{ offset: 0x11000, data: new Uint8Array(0x119000) }]),
+    ).not.toThrow();
+  });
+  it("flashBeken refuses a wrapped manifest offset before any wire traffic", async () => {
+    const dev = new FakeBk7231n();
+    await expect(
+      flashBeken(
+        dev,
+        [{ data: new Uint8Array(100), offset: 0xffe01000 }],
+        () => {},
+        {
+          sleep: async () => {},
+          cmdTimeoutMs: 5,
+        },
+      ),
+    ).rejects.toThrow();
+    expect(dev.txFrames).toHaveLength(0);
+  });
+});
+
+describe("Pico flash window and UF2 flags", () => {
+  const set = (blk: Uint8Array, flags: number) => {
+    const c = blk.slice();
+    new DataView(c.buffer).setUint32(8, flags, true);
+    return c;
+  };
+  it("refuses a NOT_MAIN_FLASH UF2 block before erase", async () => {
+    const dev = new FakePicoboot("RP2040", 16384);
+    const u = set(
+      buildUf2(new Uint8Array(256), FLASH_BASE, UF2_FAMILY.RP2040),
+      0x2001,
+    );
+    await expect(
+      flashPico(dev as any, [{ data: u, offset: 0 }], () => {}),
+    ).rejects.toThrow(/NOT_MAIN_FLASH/);
+    expect(dev.log.some((l) => l.cmdId === 0x03)).toBe(false);
+  });
+  it("refuses UF2 targets outside 0x10000000 + flash size (2 MiB RP2040, 4 MiB RP2350)", async () => {
+    const a = new FakePicoboot("RP2040", 16384);
+    const u = buildUf2(
+      new Uint8Array(256),
+      FLASH_BASE + 2 * 1024 * 1024,
+      UF2_FAMILY.RP2040,
+    );
+    await expect(
+      flashPico(a as any, [{ data: u, offset: 0 }], () => {}),
+    ).rejects.toThrow(/window|outside/i);
+    expect(a.log.some((l) => l.cmdId === 0x03)).toBe(false);
+    const b = new FakePicoboot("RP2350", 16384);
+    const ok = buildUf2(
+      new Uint8Array(256),
+      FLASH_BASE + 4 * 1024 * 1024 - 256,
+      UF2_FAMILY.RP2350_ARM_S,
+    );
+    // inside the 4 MiB window: passes the host check (erase happens on the fake)
+    // (the fake only has 16 KiB, so the device side fails later, but never
+    // with a window error and only after the erase was issued)
+    const err = await flashPico(
+      b as any,
+      [{ data: ok, offset: 0 }],
+      () => {},
+    ).then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(String(err?.message ?? "")).not.toMatch(/window|outside/i);
+    expect(b.log.some((l) => l.cmdId === 0x03)).toBe(true);
+    const c = buildUf2(
+      new Uint8Array(256),
+      FLASH_BASE + 4 * 1024 * 1024,
+      UF2_FAMILY.RP2350_ARM_S,
+    );
+    const d = new FakePicoboot("RP2350", 16384);
+    await expect(
+      flashPico(d as any, [{ data: c, offset: 0 }], () => {}),
+    ).rejects.toThrow(/window|outside/i);
+  });
+  it("range-checks raw .bin parts on the host", async () => {
+    for (const offset of [0xffe01000, -1, 1.5, NaN, 0x20000000, 0x11000000]) {
+      const dev = new FakePicoboot("RP2040", 16384);
+      await expect(
+        flashPico(
+          dev as any,
+          [{ data: new Uint8Array(256), offset }],
+          () => {},
+        ),
+      ).rejects.toThrow();
+      expect(dev.log.some((l) => l.cmdId === 0x03)).toBe(false);
+    }
+    const dev = new FakePicoboot("RP2040", 16384);
+    await expect(
+      flashPico(
+        dev as any,
+        [
+          {
+            data: new Uint8Array(4096),
+            offset: 0x10000000 + 2 * 1024 * 1024 - 256,
+          },
+        ],
+        () => {},
+      ),
+    ).rejects.toThrow(/window|outside/i);
+  });
+});

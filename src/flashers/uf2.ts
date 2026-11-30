@@ -20,6 +20,8 @@ export type RpChip = "RP2040" | "RP2350";
 
 export class Uf2Error extends Error {}
 
+export const UF2_FLAG_NOT_MAIN_FLASH = 0x00000001;
+
 export interface Uf2Block {
   addr: number;
   data: Uint8Array;
@@ -62,6 +64,11 @@ export const parseUf2 = (buf: Uint8Array): Uf2Block[] => {
       );
     }
     const flags = dv.getUint32(8, true);
+    if (flags & UF2_FLAG_NOT_MAIN_FLASH) {
+      throw new Uf2Error(
+        `UF2 block ${o / 512} has the NOT_MAIN_FLASH flag, it is not a flash image`,
+      );
+    }
     blocks.push({
       addr: dv.getUint32(12, true),
       data: buf.slice(o + 32, o + 32 + size),
@@ -122,12 +129,15 @@ export interface Segment {
 }
 
 /** Group blocks into contiguous flash segments, 4 KiB aligned and 0xFF padded. */
-export const uf2ToSegments = (blocks: Uf2Block[]): Segment[] => {
+export const uf2ToSegments = (
+  blocks: Uf2Block[],
+  flashSize = FLASH_MAX - FLASH_BASE,
+): Segment[] => {
   const sorted = [...blocks].sort((a, b) => a.addr - b.addr);
   for (const b of sorted) {
-    if (b.addr < FLASH_BASE || b.addr + 256 > FLASH_MAX) {
+    if (b.addr < FLASH_BASE || b.addr + 256 > FLASH_BASE + flashSize) {
       throw new Uf2Error(
-        `UF2 block at 0x${b.addr.toString(16)} is outside flash, RAM images are not supported`,
+        `UF2 block at 0x${b.addr.toString(16)} is outside the flash window 0x${FLASH_BASE.toString(16)}+0x${flashSize.toString(16)} (RAM images are not supported)`,
       );
     }
   }

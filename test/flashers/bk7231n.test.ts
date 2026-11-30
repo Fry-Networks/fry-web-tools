@@ -281,3 +281,78 @@ describe("BK7231N bootloader protection (nothing below 0x11000)", () => {
     );
   });
 });
+
+describe("BK7231N bounds (wraparound defence)", () => {
+  const SIZE = 2 * 1024 * 1024;
+  const boot = async (opts: any = {}) => {
+    const dev = new FakeBk7231n(SIZE);
+    const bk = new Bk7231n(dev, {
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+      ...opts,
+    });
+    await bk.connect();
+    dev.txFrames.length = 0;
+    return { dev, bk };
+  };
+  const bad = [
+    0xffe01000,
+    0xfffff000,
+    -4096,
+    1.5,
+    NaN,
+    Infinity,
+    2 ** 53,
+    SIZE,
+  ];
+  it("refuses wrapped, negative, fractional, NaN and out-of-flash offsets before any wire traffic", async () => {
+    const { dev, bk } = await boot();
+    for (const off of bad) {
+      await expect(bk.eraseSector(off)).rejects.toThrow();
+      await expect(bk.write4k(off, image(4096))).rejects.toThrow();
+      await expect(bk.writeImage(off, image(10))).rejects.toThrow();
+      await expect(bk.read4k(off)).rejects.toThrow();
+      await expect(bk.readFlash(off, 4096)).rejects.toThrow();
+      await expect(bk.crcRange(off, off + 4096)).rejects.toThrow();
+    }
+    expect(dev.txFrames).toHaveLength(0);
+    expect(dev.flash.slice(0, 16)).toEqual(new Uint8Array(16).fill(0xff));
+  });
+  it("the wrap example 0xFFE01000 stays refused even with allowBootloader", async () => {
+    const { dev, bk } = await boot({ allowBootloader: true });
+    await expect(bk.eraseSector(0xffe01000)).rejects.toThrow(
+      /outside|range|flash/i,
+    );
+    await expect(bk.writeImage(0xffe01000, image(4096))).rejects.toThrow();
+    expect(dev.txFrames).toHaveLength(0);
+  });
+  it("start+length may not run past the end of flash; non-integer lengths are refused", async () => {
+    const { dev, bk } = await boot();
+    await expect(bk.writeImage(SIZE - 4096, image(8192))).rejects.toThrow(
+      /range|flash/i,
+    );
+    await expect(bk.readFlash(SIZE - 4096, 8192)).rejects.toThrow(
+      /range|flash/i,
+    );
+    await expect(bk.crcRange(SIZE - 4096, SIZE + 1)).rejects.toThrow();
+    await expect(bk.readFlash(0, NaN)).rejects.toThrow();
+    await expect(bk.readFlash(0, 4096.5)).rejects.toThrow();
+    expect(dev.txFrames).toHaveLength(0);
+  });
+  it("the legal edges work: 0x129000 (end 0x12A000) and the last sector", async () => {
+    const { dev, bk } = await boot();
+    await bk.write4k(0x12a000 - 0x1000, image(4096, 7));
+    expect(dev.flash.slice(0x129000, 0x12a000)).toEqual(image(4096, 7));
+    await bk.writeImage(SIZE - 4096, image(4096, 9));
+    expect(dev.flash.slice(SIZE - 4096)).toEqual(image(4096, 9));
+    const all = await bk.readFlash(SIZE - 8192, 8192);
+    expect(all).toHaveLength(8192);
+  });
+  it("without a known flash size nothing is sent", async () => {
+    const dev = new FakeBk7231n(SIZE);
+    const bk = new Bk7231n(dev, { sleep: async () => {}, cmdTimeoutMs: 5 });
+    await expect(bk.eraseSector(0x11000)).rejects.toThrow(/size/i);
+    await expect(bk.read4k(0)).rejects.toThrow(/size/i);
+    expect(dev.txFrames).toHaveLength(0);
+  });
+});

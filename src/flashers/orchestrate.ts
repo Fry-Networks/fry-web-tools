@@ -8,35 +8,56 @@ import {
   Segment,
   checkUf2Family,
   isUf2,
+  Uf2Error,
   parseUf2,
   uf2ToSegments,
 } from "./uf2.js";
 import type { ByteLink } from "./types.js";
 
-const partToSegments = (p: FilePart, chip: "RP2040" | "RP2350"): Segment[] => {
+/** Flash window flashed by the installer: Pico W 2 MiB, Pico 2 W 4 MiB. */
+export const rpFlashSize = (chip: "RP2040" | "RP2350") =>
+  chip === "RP2040" ? 2 * 1024 * 1024 : 4 * 1024 * 1024;
+
+const partToSegments = (
+  p: FilePart,
+  chip: "RP2040" | "RP2350",
+  flashSize: number,
+): Segment[] => {
   if (isUf2(p.data)) {
     const blocks = parseUf2(p.data);
     checkUf2Family(blocks, chip);
-    return uf2ToSegments(blocks);
+    return uf2ToSegments(blocks, flashSize);
   }
-  const addr = p.offset >= FLASH_BASE ? p.offset : FLASH_BASE + p.offset;
-  const start = addr & ~0xfff;
-  const end = (addr + p.data.length + 0xfff) & ~0xfff;
+  // raw image: offset is absolute (0x10000000+) or relative to the flash base
+  const rel = p.offset >= FLASH_BASE ? p.offset - FLASH_BASE : p.offset;
+  if (
+    !Number.isSafeInteger(p.offset) ||
+    rel < 0 ||
+    rel + p.data.length > flashSize
+  ) {
+    throw new Uf2Error(
+      `Image at offset ${p.offset} (+${p.data.length} bytes) is outside the ${flashSize}-byte flash window`,
+    );
+  }
+  const start = rel - (rel % 4096);
+  const end = Math.ceil((rel + p.data.length) / 4096) * 4096;
   const data = new Uint8Array(end - start).fill(0xff);
-  data.set(p.data, addr - start);
-  return [{ addr: start, data }];
+  data.set(p.data, rel - start);
+  return [{ addr: FLASH_BASE + start, data }];
 };
 
 export const flashPico = async (
   dev: UsbLike,
   parts: FilePart[],
   progress: ProgressFn,
-  opts: { rebootDelayMs?: number } = {},
+  opts: { rebootDelayMs?: number; flashSize?: number } = {},
 ): Promise<{ chip: "RP2040" | "RP2350" }> => {
   const pb = await Picoboot.open(dev);
   try {
     // validate everything before the first erase
-    const segs = parts.flatMap((p) => partToSegments(p, pb.chip));
+    const segs = parts.flatMap((p) =>
+      partToSegments(p, pb.chip, opts.flashSize ?? rpFlashSize(pb.chip)),
+    );
     progress(`Erasing and writing ${pb.chip}...`);
     await writeSegments(pb, segs, (d, t, phase) =>
       progress(phase === "write" ? "Writing" : "Verifying", d, t),
@@ -47,6 +68,8 @@ export const flashPico = async (
     await pb.close();
   }
 };
+
+const BK7231N_MAX_FLASH = 16 * 1024 * 1024;
 
 /**
  * Pre-flight check for BK7231N parts, run before anything touches the wire.
@@ -59,6 +82,17 @@ export const validateBekenParts = (
   allowBootloader = false,
 ): void => {
   for (const p of parts) {
+    const len = p.data?.length ?? 0;
+    if (!Number.isSafeInteger(p.offset) || p.offset < 0) {
+      throw new BkError(
+        `BK7231N part offset ${p.offset} is not a valid flash offset`,
+      );
+    }
+    if (p.offset + len > BK7231N_MAX_FLASH) {
+      throw new BkError(
+        `BK7231N part 0x${p.offset.toString(16)}+0x${len.toString(16)} is beyond the 16 MiB flash limit`,
+      );
+    }
     if ((p.path && /\.uf2$/i.test(p.path)) || (p.data && isUf2(p.data))) {
       throw new BkError(
         "A .uf2 is not a flash image for BK7231N; use the app image part (offset 0x11000)",

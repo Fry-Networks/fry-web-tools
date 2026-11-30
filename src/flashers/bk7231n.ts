@@ -83,13 +83,31 @@ export class Bk7231n {
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  private guardWrite(start: number, length = 1) {
-    if (!this.allowBootloader && start < BK7231N_APP_BASE) {
+  /**
+   * Bounds check on LOGICAL offsets, run before anything is sent. Everything
+   * must be a safe integer inside the flash; erase/write must additionally stay
+   * at or above 0x11000 (the bootloader) unless the harness set
+   * allowBootloader. Without these checks start + flashSize wraps mod 2^32 in
+   * setUint32 (0xFFE01000 would reach the bootloader as 0x1000).
+   */
+  private check(start: number, length: number, write: boolean) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length)) {
+      throw new BkError("Flash offset and length must be integers");
+    }
+    if (start < 0 || length < 0)
+      throw new BkError("Negative flash offset or length");
+    if (!this.flashSize)
+      throw new BkError("Flash size unknown, connect() first");
+    if (start + length > this.flashSize) {
+      throw new BkError(
+        `Range 0x${start.toString(16)}+0x${length.toString(16)} is outside the ${this.flashSize}-byte flash`,
+      );
+    }
+    if (write && !this.allowBootloader && start < BK7231N_APP_BASE) {
       throw new BkError(
         `Refusing to write or erase 0x${start.toString(16)}: everything below 0x${BK7231N_APP_BASE.toString(16)} is the bootloader`,
       );
     }
-    if (length < 0) throw new BkError("Negative length");
   }
 
   /**
@@ -97,12 +115,24 @@ export class Bk7231n {
    * offset field (CheckCRC start/end, FlashWrite4K/FlashRead4K start,
    * FlashErase start) is sent in the +flashSize mirror:
    *   bk7231tools/serial/protocol.py:137-143 (OFFSET_FIELDS loop in command())
-   *   bk7231tools/serial/cmd_ll_chip.py:18-21 (fix_addr: addr + flash_size,
-   *   unchanged while flash_size is still 0).
-   * The write guard (guardWrite) works on the LOGICAL address, not this one.
+   *   bk7231tools/serial/cmd_ll_chip.py:18-21 (fix_addr: addr + flash_size).
+   * Defence in depth: the mirrored address must stay in [flashSize,
+   * 2*flashSize) and below 2^32 (writes/erases: from flashSize + 0x11000 unless
+   * allowBootloader) before it is serialised.
    */
-  private addr(a: number) {
-    return this.flashSize ? a + this.flashSize : a;
+  private addr(a: number, write = false) {
+    const w = a + this.flashSize;
+    const lo =
+      this.flashSize + (write && !this.allowBootloader ? BK7231N_APP_BASE : 0);
+    if (
+      !Number.isSafeInteger(w) ||
+      w >= 2 ** 32 ||
+      w < lo ||
+      w >= 2 * this.flashSize
+    ) {
+      throw new BkError(`Wire address 0x${w.toString(16)} out of range`);
+    }
+    return w;
   }
 
   private async readByte(timeoutMs: number): Promise<number> {
@@ -244,6 +274,7 @@ export class Bk7231n {
   }
 
   async crcRange(start: number, endExclusive: number): Promise<number> {
+    this.check(start, endExclusive - start, false);
     if (endExclusive <= start) throw new BkError("Empty CRC range");
     // BK7231N BootROM counts the end address inclusively
     const t = this.timeout + Math.ceil((endExclusive - start) / 50);
@@ -258,12 +289,12 @@ export class Bk7231n {
   }
 
   async eraseSector(start: number) {
-    this.guardWrite(start);
+    this.check(start, SECTOR, true);
     if (start % SECTOR)
       throw new BkError("Sector erase must be 4096-byte aligned");
     const p = new Uint8Array(5);
     p[0] = ERASE_4K;
-    new DataView(p.buffer).setUint32(1, this.addr(start), true);
+    new DataView(p.buffer).setUint32(1, this.addr(start, true), true);
     const r = await this.exchange(CMD_ERASE, p, true);
     if (r.length < 6 || r[0] !== 0 || !eq(r.subarray(1, 6), p))
       throw new BkError("Erase not acknowledged");
@@ -275,7 +306,7 @@ export class Bk7231n {
   }
 
   async write4k(start: number, data: Uint8Array) {
-    this.guardWrite(start);
+    this.check(start, SECTOR, true);
     if (start % SECTOR) throw new BkError("4K write must be 4096-byte aligned");
     if (data.length !== SECTOR)
       throw new BkError("4K write needs exactly 4096 bytes");
@@ -283,10 +314,10 @@ export class Bk7231n {
     for (let attempt = 0; attempt <= this.retries; attempt++) {
       if (attempt > 0) await this.eraseSector(start);
       const p = new Uint8Array(4 + SECTOR);
-      p.set(u32le(this.addr(start)));
+      p.set(u32le(this.addr(start, true)));
       p.set(data, 4);
       const r = await this.exchange(CMD_WRITE_4K, p, true);
-      if (r.length < 5 || r[0] !== 0 || rd32(r, 1) !== this.addr(start)) {
+      if (r.length < 5 || r[0] !== 0 || rd32(r, 1) !== this.addr(start, true)) {
         lastErr = new BkError("4K write not acknowledged");
         continue;
       }
@@ -300,6 +331,7 @@ export class Bk7231n {
   }
 
   async read4k(start: number): Promise<Uint8Array> {
+    this.check(start, SECTOR, false);
     let lastErr: Error | undefined;
     for (let attempt = 0; attempt <= this.retries; attempt++) {
       const r = await this.exchange(CMD_READ_4K, u32le(this.addr(start)), true);
@@ -319,7 +351,7 @@ export class Bk7231n {
     data: Uint8Array,
     progress?: (done: number, total: number) => void,
   ) {
-    this.guardWrite(start);
+    this.check(start, Math.ceil(data.length / SECTOR) * SECTOR, true);
     if (start % SECTOR)
       throw new BkError("Image offset must be 4096-byte aligned");
     for (let o = 0; o < data.length; o += SECTOR) {
@@ -340,6 +372,10 @@ export class Bk7231n {
     length: number,
     progress?: (done: number, total: number) => void,
   ) {
+    if (!Number.isSafeInteger(length)) {
+      throw new BkError("Flash offset and length must be integers");
+    }
+    this.check(start, Math.ceil(length / SECTOR) * SECTOR, false);
     if (start % SECTOR)
       throw new BkError("Read offset must be 4096-byte aligned");
     const out = new Uint8Array(length);
