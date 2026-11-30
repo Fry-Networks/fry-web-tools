@@ -1,0 +1,185 @@
+import { describe, expect, it } from "vitest";
+import { FakeBk7231n } from "../fakes/fake-bk7231n.js";
+import {
+  Bk7231n,
+  BK7231N_CHIP_ID,
+  BkError,
+  encodeCommand,
+} from "../../src/flashers/bk7231n.js";
+import { crc32 } from "../../src/flashers/crc32.js";
+
+const mk = (size = 2 * 1024 * 1024) => {
+  const dev = new FakeBk7231n(size);
+  const bk = new Bk7231n(dev, { sleep: async () => {}, cmdTimeoutMs: 5 });
+  return { dev, bk };
+};
+const image = (n: number, seed = 1) =>
+  new Uint8Array(n).map((_, i) => (i * seed + 3) & 0xff);
+
+describe("BK7231N framing", () => {
+  it("encodes the link-check as 01 E0 FC 01 00", () => {
+    expect(Array.from(encodeCommand(0x00, new Uint8Array(0), false))).toEqual([
+      0x01, 0xe0, 0xfc, 0x01, 0x00,
+    ]);
+  });
+  it("encodes long commands as 01 E0 FC FF F4 <len16> <code> <payload>", () => {
+    const f = encodeCommand(0x09, Uint8Array.of(1, 2, 3, 4), true);
+    expect(Array.from(f)).toEqual([
+      0x01, 0xe0, 0xfc, 0xff, 0xf4, 5, 0, 0x09, 1, 2, 3, 4,
+    ]);
+  });
+});
+
+describe("BK7231N protocol replay", () => {
+  it("link-check sync, with noise before the response", async () => {
+    const { dev, bk } = mk();
+    dev.noiseBeforeResponse = true;
+    expect(await bk.linkCheck(3)).toBe(true);
+    expect(dev.txFrames[0]).toMatchObject({ code: 0x00, long: false });
+  });
+  it("link-check fails on a silent (non-Beken) port", async () => {
+    const { dev, bk } = mk();
+    dev.silent = true;
+    expect(await bk.linkCheck(3)).toBe(false);
+    expect(dev.txFrames).toHaveLength(3);
+  });
+  it("reads the chip id register 0x800000", async () => {
+    const { dev, bk } = mk();
+    expect(await bk.readChipId()).toBe(BK7231N_CHIP_ID);
+    expect(BK7231N_CHIP_ID).toBe(0x7231c);
+    expect(dev.txFrames[0].code).toBe(0x03);
+    expect(Array.from(dev.txFrames[0].payload)).toEqual([0, 0, 0x80, 0]);
+  });
+  it("reads the flash id and derives size", async () => {
+    const { bk } = mk(4 * 1024 * 1024);
+    const f = await bk.readFlashId();
+    expect(f.size).toBe(4 * 1024 * 1024);
+  });
+  it("switches baud: command, then host port, then device answers at the new speed", async () => {
+    const { dev, bk } = mk();
+    await bk.setBaudRate(921600);
+    expect(dev.baudHistory).toEqual([921600]);
+    const f = dev.txFrames[0];
+    expect(f.code).toBe(0x0f);
+    expect(f.long).toBe(false);
+    expect(f.payload).toHaveLength(5);
+    expect(new DataView(f.payload.buffer).getUint32(0, true)).toBe(921600);
+    expect(f.payload[4]).toBe(20); // delay ms
+    expect(await bk.linkCheck(1)).toBe(true); // still talking
+  });
+  it("connect(): link, chip id check, flash size, baud", async () => {
+    const { dev, bk } = mk();
+    const info = await bk.connect({ baud: 921600 });
+    expect(info).toEqual({ chipId: 0x7231c, flashSize: 2 * 1024 * 1024 });
+    expect(dev.baudHistory).toEqual([921600]);
+  });
+  it("connect() refuses an unknown chip id", async () => {
+    const { dev, bk } = mk();
+    dev.chipId = 0x7238;
+    await expect(bk.connect()).rejects.toThrow(/chip id/i);
+  });
+  it("connect() fails when nothing answers", async () => {
+    const { dev, bk } = mk();
+    dev.silent = true;
+    await expect(bk.connect({ tries: 2 })).rejects.toBeInstanceOf(BkError);
+  });
+
+  it("erases a 4 KiB sector (code 0x0F long, size 0x20) and goes via the protection bypass", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    dev.flash.fill(0, 0x11000, 0x13000);
+    dev.txFrames.length = 0;
+    await bk.eraseSector(0x11000);
+    const f = dev.txFrames.find((x) => x.code === 0x0f)!;
+    expect(f.long).toBe(true);
+    expect(f.payload[0]).toBe(0x20);
+    expect(new DataView(f.payload.buffer).getUint32(1, true)).toBe(
+      0x11000 + 2 * 1024 * 1024,
+    );
+    expect(dev.flash[0x11000]).toBe(0xff);
+    expect(dev.flash[0x12000]).toBe(0);
+    await expect(bk.eraseSector(0x11010)).rejects.toThrow(/4096|align/i);
+  });
+  it("writes 4 KiB and checks the CRC against the device CRC command", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    const d = image(4096);
+    await bk.write4k(0x11000, d);
+    expect(dev.flash.slice(0x11000, 0x12000)).toEqual(d);
+    const crcFrame = dev.txFrames.find((x) => x.code === 0x10)!;
+    const dv = new DataView(crcFrame.payload.buffer);
+    expect(dv.getUint32(4, true) - dv.getUint32(0, true)).toBe(4095); // end inclusive
+    expect(await bk.crcRange(0x11000, 0x12000)).toBe(crc32(d));
+    await expect(bk.write4k(0x11000, new Uint8Array(100))).rejects.toThrow(
+      /4096/,
+    );
+  });
+  it("write4k retries after a corrupted write and then fails if it stays bad", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    dev.corruptNextWrite = true;
+    const d = image(4096, 5);
+    await bk.write4k(0x20000, d); // second attempt succeeds
+    expect(dev.flash.slice(0x20000, 0x21000)).toEqual(d);
+    const dev2 = new FakeBk7231n();
+    const orig = dev2.write.bind(dev2);
+    dev2.write = async (x: Uint8Array) => {
+      dev2.corruptNextWrite = true;
+      return orig(x);
+    };
+    const bk2 = new Bk7231n(dev2, {
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+      retries: 1,
+    });
+    await bk2.connect();
+    await expect(bk2.write4k(0x20000, d)).rejects.toThrow(/crc/i);
+  });
+  it("writeImage pads to 4 KiB sectors and reports progress; readFlash round-trips", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    const d = image(10000, 9);
+    const pct: number[] = [];
+    await bk.writeImage(0x11000, d, (done, total) =>
+      pct.push(Math.round((done / total) * 100)),
+    );
+    expect(dev.flash.slice(0x11000, 0x11000 + 10000)).toEqual(d);
+    expect(dev.flash[0x11000 + 10000]).toBe(0xff);
+    expect(pct.at(-1)).toBe(100);
+    const back = await bk.readFlash(0x11000, 10000);
+    expect(back).toEqual(d);
+    expect(await bk.verifyImage(0x11000, d)).toBe(true);
+    dev.flash[0x11005] ^= 0xff;
+    expect(await bk.verifyImage(0x11000, d)).toBe(false);
+  });
+  it("reads the protected bootloader area for backups via bypass", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    dev.flash.set(image(4096, 3), 0);
+    const b = await bk.readFlash(0, 4096);
+    expect(b).toEqual(image(4096, 3));
+  });
+  it("bypass:false addresses are sent raw", async () => {
+    const dev = new FakeBk7231n();
+    const bk = new Bk7231n(dev, {
+      sleep: async () => {},
+      cmdTimeoutMs: 5,
+      bypass: false,
+    });
+    await bk.connect();
+    dev.txFrames.length = 0;
+    await bk.read4k(0x11000);
+    expect(
+      new DataView(dev.txFrames[0].payload.buffer).getUint32(0, true),
+    ).toBe(0x11000);
+  });
+  it("reboots with command 0x0E and value 0xA5", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    await bk.reboot();
+    const f = dev.txFrames.at(-1)!;
+    expect(f).toMatchObject({ code: 0x0e, long: false });
+    expect(Array.from(f.payload)).toEqual([0xa5]);
+    expect(dev.rebooted).toBe(true);
+  });
+});
