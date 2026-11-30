@@ -84,7 +84,7 @@ describe("BK7231N protocol replay", () => {
     await expect(bk.connect({ tries: 2 })).rejects.toBeInstanceOf(BkError);
   });
 
-  it("erases a 4 KiB sector (code 0x0F long, size 0x20) and addresses the app area directly", async () => {
+  it("erases a 4 KiB sector (code 0x0F long, size 0x20) with the mirrored wire address", async () => {
     const { dev, bk } = mk();
     await bk.connect();
     dev.flash.fill(0, 0x11000, 0x13000);
@@ -93,7 +93,9 @@ describe("BK7231N protocol replay", () => {
     const f = dev.txFrames.find((x) => x.code === 0x0f)!;
     expect(f.long).toBe(true);
     expect(f.payload[0]).toBe(0x20);
-    expect(new DataView(f.payload.buffer).getUint32(1, true)).toBe(0x11000);
+    expect(new DataView(f.payload.buffer).getUint32(1, true)).toBe(
+      0x11000 + 2 * 1024 * 1024,
+    );
     expect(dev.flash[0x11000]).toBe(0xff);
     expect(dev.flash[0x12000]).toBe(0);
     await expect(bk.eraseSector(0x11010)).rejects.toThrow(/4096|align/i);
@@ -157,19 +159,53 @@ describe("BK7231N protocol replay", () => {
     const b = await bk.readFlash(0, 4096);
     expect(b).toEqual(image(4096, 3));
   });
-  it("no address bypass for the app area; only bootloader reads use the mirror", async () => {
+  it("every flash address is mirrored on the wire (+flashSize), like bk7231tools fix_addr", async () => {
+    const SIZE = 2 * 1024 * 1024;
     const { dev, bk } = mk();
     await bk.connect();
+    const u32 = (f: { payload: Uint8Array }, o: number) =>
+      new DataView(f.payload.buffer, f.payload.byteOffset).getUint32(o, true);
+    for (const logical of [0x11000, 0x12a000 - 0x1000]) {
+      dev.txFrames.length = 0;
+      await bk.write4k(logical, image(4096, 3));
+      const w = dev.txFrames.find((f) => f.code === 0x07)!;
+      expect(u32(w, 0)).toBe(logical + SIZE);
+      const crc = dev.txFrames.find((f) => f.code === 0x10)!;
+      expect(u32(crc, 0)).toBe(logical + SIZE);
+      expect(u32(crc, 4)).toBe(logical + SIZE + 4095); // inclusive end, mirrored
+      expect(dev.flash.slice(logical, logical + 4096)).toEqual(image(4096, 3));
+    }
+    dev.txFrames.length = 0;
+    await bk.eraseSector(0x11000);
+    expect(
+      u32(
+        dev.txFrames.find((f) => f.code === 0x0f)!,
+        1,
+      ),
+    ).toBe(0x11000 + SIZE);
     dev.txFrames.length = 0;
     await bk.read4k(0x11000);
-    const addr = (i: number) =>
-      new DataView(dev.txFrames[i].payload.buffer).getUint32(0, true);
-    expect(addr(0)).toBe(0x11000);
+    expect(
+      u32(
+        dev.txFrames.find((f) => f.code === 0x09)!,
+        0,
+      ),
+    ).toBe(0x11000 + SIZE);
+    dev.txFrames.length = 0;
     await bk.read4k(0x1000);
-    const last = dev.txFrames.findLast((f) => f.code === 0x09)!;
-    expect(new DataView(last.payload.buffer).getUint32(0, true)).toBe(
-      0x1000 + 2 * 1024 * 1024,
-    );
+    expect(
+      u32(
+        dev.txFrames.find((f) => f.code === 0x09)!,
+        0,
+      ),
+    ).toBe(0x1000 + SIZE);
+  });
+  it("register reads are not flash offsets and are not mirrored", async () => {
+    const { dev, bk } = mk();
+    await bk.connect();
+    expect(
+      Array.from(dev.txFrames.find((f) => f.code === 0x03)!.payload),
+    ).toEqual([0, 0, 0x80, 0]);
   });
   it("a write at 0x0 is refused by default and nothing is sent", async () => {
     const { dev, bk } = mk();
@@ -237,8 +273,11 @@ describe("BK7231N bootloader protection (nothing below 0x11000)", () => {
       0x10000 + 2 * 1024 * 1024,
     );
   });
-  it("a CRC range may not straddle 0x11000", async () => {
-    const { bk } = await boot();
-    await expect(bk.crcRange(0x10000, 0x12000)).rejects.toThrow(/straddle/);
+  it("a CRC range across 0x11000 is fine because every address is mirrored", async () => {
+    const { dev, bk } = await boot();
+    dev.flash.fill(0x5a, 0x10000, 0x12000);
+    expect(await bk.crcRange(0x10000, 0x12000)).toBe(
+      crc32(new Uint8Array(0x2000).fill(0x5a)),
+    );
   });
 });

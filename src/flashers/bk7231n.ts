@@ -93,19 +93,16 @@ export class Bk7231n {
   }
 
   /**
-   * Flash address as sent on the wire. Only the bootloader area (below 0x11000)
-   * is reached through the +flashSize mirror, which the BootROM does not
-   * protect for reads; writes there are blocked by guardWrite unless the
-   * harness set allowBootloader. Everything else is addressed directly.
+   * Wire address of a logical flash offset. Like bk7231tools, EVERY flash
+   * offset field (CheckCRC start/end, FlashWrite4K/FlashRead4K start,
+   * FlashErase start) is sent in the +flashSize mirror:
+   *   bk7231tools/serial/protocol.py:137-143 (OFFSET_FIELDS loop in command())
+   *   bk7231tools/serial/cmd_ll_chip.py:18-21 (fix_addr: addr + flash_size,
+   *   unchanged while flash_size is still 0).
+   * The write guard (guardWrite) works on the LOGICAL address, not this one.
    */
   private addr(a: number) {
-    if (a >= BK7231N_APP_BASE) return a;
-    if (!this.flashSize) {
-      throw new BkError(
-        "Flash size unknown, cannot address the bootloader area",
-      );
-    }
-    return a + this.flashSize;
+    return this.flashSize ? a + this.flashSize : a;
   }
 
   private async readByte(timeoutMs: number): Promise<number> {
@@ -248,9 +245,6 @@ export class Bk7231n {
 
   async crcRange(start: number, endExclusive: number): Promise<number> {
     if (endExclusive <= start) throw new BkError("Empty CRC range");
-    if (start < BK7231N_APP_BASE && endExclusive > BK7231N_APP_BASE) {
-      throw new BkError("A CRC range may not straddle 0x11000");
-    }
     // BK7231N BootROM counts the end address inclusively
     const t = this.timeout + Math.ceil((endExclusive - start) / 50);
     const r = await this.exchange(
@@ -338,20 +332,7 @@ export class Bk7231n {
   }
 
   async verifyImage(start: number, data: Uint8Array): Promise<boolean> {
-    if (start >= BK7231N_APP_BASE) {
-      return (await this.crcRange(start, start + data.length)) === crc32(data);
-    }
-    // a range that starts in the bootloader area is checked sector by sector
-    for (let o = 0; o < data.length; o += SECTOR) {
-      const part = data.subarray(o, o + SECTOR);
-      if (
-        (await this.crcRange(start + o, start + o + part.length)) !==
-        crc32(part)
-      ) {
-        return false;
-      }
-    }
-    return true;
+    return (await this.crcRange(start, start + data.length)) === crc32(data);
   }
 
   async readFlash(
