@@ -1,0 +1,11 @@
+Fry Networks fork of ESP Web Tools
+Copyright the Fry Networks contributors, licensed under the Apache License 2.0 (see LICENSE).
+
+This product includes software developed by the ESPHome project:
+  ESP Web Tools, https://github.com/esphome/esp-web-tools
+  Copyright ESPHome maintainers, Apache License 2.0
+
+Protocol references (no source code copied; implementations in src/flashers/ are written from the public descriptions):
+  - Raspberry Pi pico-sdk boot/picoboot.h and boot/uf2.h (BSD-3-Clause) for the PICOBOOT command set and UF2 constants.
+  - microsoft/uf2 file format specification (MIT).
+  - tuya-cloudcutter/bk7231tools (MIT) and libretiny-eu/ltchiptool (MIT) for the BK7231N BootROM UART packet layout.

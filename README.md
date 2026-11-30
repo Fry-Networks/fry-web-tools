@@ -1,5 +1,20 @@
 # ESP Web Tools
 
+## Fry Networks fork
+
+This is the Fry Networks fork of [esphome/esp-web-tools](https://github.com/esphome/esp-web-tools) (Apache-2.0, copyright the ESPHome authors, see `LICENSE` and `NOTICE`). It keeps the upstream install flow and adds:
+
+- **RP2040 / RP2350 (Pico W, Pico 2 W)** through WebUSB PICOBOOT, with a `showDirectoryPicker` UF2 copy as fallback. A Pico running firmware is put into BOOTSEL with the 1200-baud touch. Manifest `chipFamily`: `RP2040`, `RP2350`; parts are a `.uf2` (offset 0) or a raw `.bin` at `0x10000000`.
+- **BK7231N** through the WebSerial BootROM UART protocol (link check, chip id, baud switch, 4 KiB erase/write with CRC check, reboot). Manifest `chipFamily`: `BK7231N`; parts are raw images with their flash offset. It is only tried when the Espressif ROM sync fails and the manifest has a BK7231N build.
+- **Screen preset chooser**: with `"fry_display_presets": true` in the manifest, an ESP32 or ESP32-S3 install ends with a "Select your screen" step that sends `FRY+DISPLAY=<none|oled|cyd|s3tft|s3cap>` over USB serial.
+- **Auto-update**: Dependabot (weekly, grouped), `upstream-sync.yml` (weekly merge of upstream `main` into a `sync/upstream-<date>` PR, tested and built in the job) and `fry-ci.yml`. Upstream's publish, release and Pages workflows are guarded to run only in `esphome/esp-web-tools`.
+
+The new code lives in `src/flashers/`; upstream files only carry small hooks (`src/const.ts`, `src/flash.ts`, `src/install-dialog.ts`).
+
+### Linux and WebUSB
+
+Chrome needs permission to open the Pico in BOOTSEL mode (`2e8a:0003` RP2040, `2e8a:000f` RP2350). Install the udev rules that ship with picotool (`99-picotool.rules`), or add a rule such as `SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003|000f", TAG+="uaccess"`, then run `sudo udevadm control --reload-rules && sudo udevadm trigger`. Chrome on Linux can reach the Pico's normal serial port without extra rules only when your user is in the `dialout` (or `uucp`) group.
+
 Allow flashing ESPHome or other ESP-based firmwares via the browser. Will automatically detect the board type and select a supported firmware. [See website for full documentation.](https://esphome.github.io/esp-web-tools/)
 
 ```html

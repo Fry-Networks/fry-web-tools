@@ -1,6 +1,7 @@
 {
-  "name": "esp-web-tools",
-  "version": "10.5.3",
+  "name": "@fry-networks/fry-web-tools",
+  "version": "1.0.0-fry.1",
+  "private": true,
   "description": "Web tools for ESP devices",
   "main": "dist/install-button.js",
   "repository": {
@@ -10,6 +11,7 @@
   "author": "ESPHome maintainers",
   "license": "Apache-2.0",
   "scripts": {
+    "build": "script/build",
     "prepublishOnly": "script/build",
     "test": "vitest run --coverage"
   },
