@@ -55,9 +55,18 @@ export const flashPico = async (
   const pb = await Picoboot.open(dev);
   try {
     // validate everything before the first erase
+    if (parts.some((p) => p.data.length === 0)) {
+      throw new Uf2Error("A firmware part is empty (zero length)");
+    }
     const segs = parts.flatMap((p) =>
       partToSegments(p, pb.chip, opts.flashSize ?? rpFlashSize(pb.chip)),
     );
+    const byAddr = [...segs].sort((a, b) => a.addr - b.addr);
+    for (let i = 1; i < byAddr.length; i++) {
+      if (byAddr[i].addr < byAddr[i - 1].addr + byAddr[i - 1].data.length) {
+        throw new Uf2Error("Firmware parts overlap in flash");
+      }
+    }
     progress(`Erasing and writing ${pb.chip}...`);
     await writeSegments(pb, segs, (d, t, phase) =>
       progress(phase === "write" ? "Writing" : "Verifying", d, t),
@@ -102,6 +111,23 @@ export const validateBekenParts = (
       throw new BkError(
         `BK7231N part offset 0x${p.offset.toString(16)} is inside the bootloader (below 0x${BK7231N_APP_BASE.toString(16)})`,
       );
+    }
+    if (p.data && p.data.length === 0) {
+      throw new BkError("A BK7231N part is empty (zero length)");
+    }
+  }
+  // parts with data must not overlap, counted in whole 4 KiB sectors (each
+  // sector is erased before it is written)
+  const spans = parts
+    .filter((p) => p.data)
+    .map((p) => ({
+      start: p.offset - (p.offset % 4096),
+      end: Math.ceil((p.offset + p.data!.length) / 4096) * 4096,
+    }))
+    .sort((a, b) => a.start - b.start);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i].start < spans[i - 1].end) {
+      throw new BkError("BK7231N parts overlap");
     }
   }
 };

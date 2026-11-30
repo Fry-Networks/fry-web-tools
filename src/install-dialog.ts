@@ -44,9 +44,8 @@ import {
   DisplayPreset,
   PRESET_LABELS,
   defaultPreset,
-  lineIOFromPort,
+  applyDisplayPreset,
   presetsForChip,
-  setDisplayPreset,
 } from "./flashers/display-preset";
 import { ScreenWakeLock } from "./util/wake-lock";
 import { textDownload } from "./util/file-download";
@@ -1269,9 +1268,10 @@ export class EwtInstallDialog extends LitElement {
     const apply = async () => {
       this._screenBusy = true;
       this._screenMsg = undefined;
-      const io = lineIOFromPort(this.port);
       try {
-        const res = await setDisplayPreset(io, this._screenChoice);
+        // the serial locks are released inside applyDisplayPreset, before
+        // finish() lets Improv take the streams
+        const res = await applyDisplayPreset(this.port, this._screenChoice);
         if (res.ok) {
           this._screenMsg = "Saved. The board is restarting...";
           await sleep(1500);
@@ -1284,8 +1284,6 @@ export class EwtInstallDialog extends LitElement {
           : `The board refused: ${res.reason}`;
       } catch (err: any) {
         this._screenMsg = err.message;
-      } finally {
-        await io.close();
       }
       this._screenBusy = false;
     };

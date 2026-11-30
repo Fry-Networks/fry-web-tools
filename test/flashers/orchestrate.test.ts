@@ -285,3 +285,55 @@ describe("flashBeken validates every part before the first erase", () => {
     );
   });
 });
+
+describe("empty and overlapping parts", () => {
+  it("BK: zero-length and overlapping parts are refused (sector-rounded)", () => {
+    expect(() =>
+      validateBekenParts([{ offset: 0x11000, data: new Uint8Array(0) }]),
+    ).toThrow(/empty|zero/i);
+    expect(() =>
+      validateBekenParts([
+        { offset: 0x11000, data: new Uint8Array(8192) },
+        { offset: 0x12000, data: new Uint8Array(100) },
+      ]),
+    ).toThrow(/overlap/i);
+    // same 4 KiB sector counts as overlap: the erase would clobber the first part
+    expect(() =>
+      validateBekenParts([
+        { offset: 0x11000, data: new Uint8Array(100) },
+        { offset: 0x11800, data: new Uint8Array(100) },
+      ]),
+    ).toThrow(/overlap/i);
+    expect(() =>
+      validateBekenParts([
+        { offset: 0x11000, data: new Uint8Array(4096) },
+        { offset: 0x12000, data: new Uint8Array(4096) },
+      ]),
+    ).not.toThrow();
+    // pre-download validation (no data yet) still works
+    expect(() =>
+      validateBekenParts([{ path: "a.rbl", offset: 0x11000 }]),
+    ).not.toThrow();
+  });
+  it("Pico: zero-length and overlapping parts are refused before the first erase", async () => {
+    const dev = new FakePicoboot("RP2040", 16384);
+    await expect(
+      flashPico(
+        dev as any,
+        [{ data: new Uint8Array(0), offset: 0x10000000 }],
+        () => {},
+      ),
+    ).rejects.toThrow(/empty|zero/i);
+    await expect(
+      flashPico(
+        dev as any,
+        [
+          { data: new Uint8Array(4096).fill(1), offset: 0x10000000 },
+          { data: new Uint8Array(100).fill(2), offset: 0x10000800 },
+        ],
+        () => {},
+      ),
+    ).rejects.toThrow(/overlap/i);
+    expect(dev.log.some((l) => l.cmdId === 0x03)).toBe(false);
+  });
+});

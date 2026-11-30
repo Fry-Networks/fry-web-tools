@@ -77,7 +77,42 @@ export const parseUf2 = (buf: Uint8Array): Uf2Block[] => {
       numBlocks: dv.getUint32(24, true),
     });
   }
+  checkUf2Complete(blocks);
   return blocks;
+};
+
+/**
+ * Per family: numBlocks is the same in every block, equals the number of
+ * blocks of that family, and blockNo 0..numBlocks-1 each appears exactly once.
+ * A truncated or duplicated set is refused before anything is erased.
+ */
+const checkUf2Complete = (blocks: Uf2Block[]): void => {
+  const byFamily = new Map<number | undefined, Uf2Block[]>();
+  for (const b of blocks) {
+    const g = byFamily.get(b.familyId) ?? [];
+    g.push(b);
+    byFamily.set(b.familyId, g);
+  }
+  for (const g of byFamily.values()) {
+    const n = g[0].numBlocks;
+    if (g.some((b) => b.numBlocks !== n)) {
+      throw new Uf2Error("UF2 blocks disagree about numBlocks");
+    }
+    if (n !== g.length) {
+      throw new Uf2Error(
+        `UF2 is incomplete or has extra blocks: numBlocks is ${n} but ${g.length} blocks are present`,
+      );
+    }
+    const seen = new Set<number>();
+    for (const b of g) {
+      if (b.blockNo >= n || seen.has(b.blockNo)) {
+        throw new Uf2Error(
+          `UF2 block number ${b.blockNo} is out of range or duplicated`,
+        );
+      }
+      seen.add(b.blockNo);
+    }
+  }
 };
 
 const acceptedFamilies: Record<RpChip, number[]> = {

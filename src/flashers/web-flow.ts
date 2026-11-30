@@ -136,6 +136,11 @@ export const flashPicoFromSerial = async (
         },
         { chipFamily: build.chipFamily, build },
       );
+      if (build.parts.length !== 1) {
+        throw new Error(
+          `The UF2 drive copy can only install a single part, this build has ${build.parts.length}. Use the Connect Pico (BOOTSEL) button instead.`,
+        );
+      }
       const parts = await fetchParts(build, manifestPath);
       emit({
         state: FlashStateType.PREPARING,

@@ -257,3 +257,69 @@ describe("chooser close and fs fallback reporting", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("UF2 drive fallback with several parts", () => {
+  it("refuses with a clear message and writes nothing", async () => {
+    const uf2 = buildUf2(
+      new Uint8Array(300).fill(4),
+      0x10000000,
+      UF2_FAMILY.RP2040,
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () =>
+          uf2.buffer.slice(uf2.byteOffset, uf2.byteOffset + uf2.byteLength),
+      })),
+    );
+    const created = vi.fn();
+    const dir = {
+      getFileHandle: async (name: string) =>
+        name === "INFO_UF2.TXT"
+          ? {
+              getFile: async () => ({
+                text: async () => "Board-ID: RPI-RP2\n",
+              }),
+            }
+          : (created(name),
+            {
+              createWritable: async () => ({
+                write: async () => {},
+                close: async () => {},
+              }),
+            }),
+    };
+    const manifest: any = {
+      name: "x",
+      version: "1",
+      builds: [
+        {
+          chipFamily: "RP2040",
+          parts: [
+            { path: "a.uf2", offset: 0 },
+            { path: "b.uf2", offset: 0 },
+          ],
+        },
+      ],
+    };
+    const ev: { state: string; message?: string }[] = [];
+    const mk = {
+      open: async () => {},
+      close: async () => {},
+      setSignals: async () => {},
+    };
+    await flashPicoFromSerial(
+      mk as any,
+      manifest,
+      "http://x/m.json",
+      (s) => ev.push({ state: s.state, message: (s as any).message }),
+      async () => ({ kind: "fs", dir }),
+      { settleMs: 0 },
+    );
+    expect(ev.at(-1)!.state).toBe("error");
+    expect(ev.at(-1)!.message).toMatch(/one .*part|single|2 parts/i);
+    expect(created).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});

@@ -81,6 +81,23 @@ export const setDisplayPreset = async (
   };
 };
 
+/**
+ * Send a preset and ALWAYS release the reader/writer locks before returning,
+ * so the caller can start Improv (which needs the streams) right after.
+ */
+export const applyDisplayPreset = async (
+  port: SerialPort,
+  name: DisplayPreset,
+  opts: { timeoutMs?: number } = {},
+): Promise<PresetResult> => {
+  const io = lineIOFromPort(port);
+  try {
+    return await setDisplayPreset(io, name, opts);
+  } finally {
+    await io.close();
+  }
+};
+
 /** LineIO over a WebSerial port that is already open. Releases its locks in close(). */
 export const lineIOFromPort = (port: SerialPort) => {
   const writer = port.writable!.getWriter();

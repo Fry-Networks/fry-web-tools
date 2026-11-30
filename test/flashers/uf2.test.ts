@@ -149,3 +149,54 @@ describe("uf2ToSegments / buildUf2", () => {
     expect(blocks[2].data[88]).toBe(0);
   });
 });
+
+describe("UF2 completeness", () => {
+  const set = (buf: Uint8Array, blk: number, off: number, v: number) =>
+    new DataView(buf.buffer).setUint32(blk * 512 + off, v, true);
+  const good = () =>
+    buildUf2(new Uint8Array(1024).fill(5), 0x10000000, UF2_FAMILY.RP2040);
+  it("accepts a complete set", () => {
+    expect(parseUf2(good())).toHaveLength(4);
+  });
+  it("refuses a truncated set (fewer blocks than numBlocks)", () => {
+    expect(() => parseUf2(good().slice(0, 3 * 512))).toThrow(
+      /block|incomplete|missing/i,
+    );
+  });
+  it("refuses duplicated and missing block numbers", () => {
+    const d = good();
+    set(d, 2, 20, 1); // block 1 twice, block 2 missing
+    expect(() => parseUf2(d)).toThrow(/block|duplicate|missing/i);
+  });
+  it("refuses inconsistent numBlocks and out-of-range block numbers", () => {
+    const a = good();
+    set(a, 3, 24, 5);
+    expect(() => parseUf2(a)).toThrow(/numBlocks|block/i);
+    const b = good();
+    set(b, 3, 20, 9);
+    expect(() => parseUf2(b)).toThrow(/block/i);
+    const z = good();
+    for (let i = 0; i < 4; i++) set(z, i, 24, 0);
+    expect(() => parseUf2(z)).toThrow(/block/i);
+  });
+  it("checks each family separately", () => {
+    const a = buildUf2(
+      new Uint8Array(512).fill(1),
+      0x10000000,
+      UF2_FAMILY.RP2040,
+    );
+    const b = buildUf2(
+      new Uint8Array(512).fill(2),
+      0x10001000,
+      UF2_FAMILY.ABSOLUTE,
+    );
+    const both = new Uint8Array(a.length + b.length);
+    both.set(a);
+    both.set(b, a.length);
+    expect(parseUf2(both)).toHaveLength(4);
+    // drop the last block of the second family: that family is now incomplete
+    expect(() => parseUf2(both.slice(0, both.length - 512))).toThrow(
+      /block|incomplete|missing/i,
+    );
+  });
+});

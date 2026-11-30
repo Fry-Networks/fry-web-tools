@@ -2,7 +2,9 @@
 # Merge a pinned upstream commit into a pinned fork commit on a sync branch.
 # Used by both jobs of upstream-sync.yml so that the tree that was tested is
 # the tree that gets pushed. No credentials are needed or used here.
-#   usage: fry-sync-merge.sh <upstream-sha> <yyyymmdd> <base-sha>
+#   usage: fry-sync-merge.sh <upstream-sha> <branch-suffix> <base-sha>
+# Run it from a copy outside the work tree (with fry-keep-identity.mjs next to
+# it): the merge must not be able to swap the script that is running.
 # Leaves sync/upstream-<date> checked out on a clean merge. Writes
 # conflict=true|false and tree=<sha> to $GITHUB_OUTPUT and the conflicting
 # files to $RUNNER_TEMP/conflicts.txt.
@@ -11,6 +13,7 @@ usha=$1
 date=$2
 base=$3
 out=${GITHUB_OUTPUT:-/dev/null}
+here=$(cd "$(dirname "$0")" && pwd)
 tmp=${RUNNER_TEMP:-/tmp}
 short=$(printf '%s' "$usha" | cut -c1-7)
 
@@ -30,7 +33,7 @@ else
   # fork identity and take everything else from upstream.
   if ! grep -qvxE 'package(-lock)?\.json' "$tmp/conflicts.txt"; then
     git checkout --theirs package.json package-lock.json
-    node script/fry-keep-identity.mjs "$tmp/fork-package.json"
+    node "$here/fry-keep-identity.mjs" "$tmp/fork-package.json"
     git add package.json package-lock.json
     git commit --no-edit
     echo "conflict=false" >> "$out"
