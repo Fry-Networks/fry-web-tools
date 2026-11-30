@@ -1,0 +1,38 @@
+# Fry fork CI: type check, tests, build, formatting and a secret-pattern scan.
+# Kept separate from upstream's ci.yml so upstream merges stay conflict-free.
+name: Fry CI
+
+on:
+  push:
+    branches: [main, "sync/**", "dependabot/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Check the bundle exists
+        run: test -s dist/web/install-button.js
+      - name: Check formatting
+        run: npm exec -- prettier --check src test
+      - name: Secret pattern scan (I13)
+        run: sh script/i13-scan.sh src test dist .github/workflows script
