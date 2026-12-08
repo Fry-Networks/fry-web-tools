@@ -334,8 +334,8 @@ describe("a board that does answer Improv, on the same manifests", () => {
     return { board, items: items() };
   };
 
-  it("an ESP8266 on 0.3.1 is asked to update to 0.3.3 (its build's version)", async () => {
-    const { board } = await withImprov("manifest.json", "ESP8266", "0.3.1");
+  it("an ESP8266 on 0.3.2 (in setup mode, the only time 0.3.2 answers Improv) is asked to update to 0.3.3 (its build's version)", async () => {
+    const { board } = await withImprov("manifest.json", "ESP8266", "0.3.2");
     click("ew-list-item", "Update");
     await waitFor(
       () => heading() === "Confirm Installation",

@@ -81,14 +81,14 @@ const open = async (
 };
 
 describe("the update prompt names the version the chip's own build installs", () => {
-  it("an ESP8266 on 0.3.1 is offered 0.3.3 (its build), not the manifest's 0.4.34", async () => {
+  it("an ESP8266 on 0.3.2 is offered 0.3.3 (its build), not the manifest's 0.4.34", async () => {
     const d = await open({
       firmware: "Fry Firmware",
-      version: "0.3.1",
+      version: "0.3.2",
       chipFamily: "ESP8266",
     });
     const t = d.confirm();
-    expect(t).toContain("Your device is running Fry Firmware 0.3.1.");
+    expect(t).toContain("Your device is running Fry Firmware 0.3.2.");
     expect(t).toContain("Do you want to update to Fry Firmware 0.3.3?");
     expect(t).not.toContain("0.4.34");
   });
@@ -129,10 +129,10 @@ describe("the same-version check uses the chip's own build version", () => {
     expect(t).not.toMatch(/\bUpdate\b|\bInstall\b/);
   });
 
-  it("an ESP8266 on 0.3.1 gets the Update item", async () => {
+  it("an ESP8266 on 0.3.2 gets the Update item", async () => {
     const d = await open({
       firmware: "Fry Firmware",
-      version: "0.3.1",
+      version: "0.3.2",
       chipFamily: "ESP8266",
     });
     expect(d.el._isSameVersion).toBe(false);
@@ -209,8 +209,8 @@ describe("a board that is newer than the version the page installs is offered no
     },
   );
 
-  it("an ESP8266 on 0.3.1 or 0.3.3 gets no such message", async () => {
-    for (const version of ["0.3.1", "0.3.3"]) {
+  it("an ESP8266 on 0.3.2 or 0.3.3 gets no such message", async () => {
+    for (const version of ["0.3.2", "0.3.3"]) {
       const d = await open({
         firmware: "Fry Firmware",
         version,
@@ -319,7 +319,7 @@ describe("the dedicated previous-release manifest (allow_downgrade) says 'downgr
   });
 
   it("a board on an older version is still told 'update to 0.3.3', a board on 0.3.3 is up to date", async () => {
-    const older = await open(board("0.3.1"), HOLD_MANIFEST);
+    const older = await open(board("0.3.2"), HOLD_MANIFEST);
     expect(older.el._isDowngrade).toBe(false);
     expect(older.dashboard()).toMatch(/\bUpdate\b/);
     expect(older.confirm()).toContain(
