@@ -17,13 +17,22 @@
 #    opened titled "[tests failing]", and the run fails. Fix it on the branch.
 #  - conflicting merge: aborted; a draft PR with a CONFLICTS.md note (no
 #    conflict markers) lists the files, and the run fails.
-# A sync PR that is still open makes later runs do nothing but print a warning
-# annotation naming it, so there is never more than one.
+# A sync PR that is still open (and upstream still ahead) makes the run RED and
+# opens nothing new, so there is never more than one and a forgotten PR does not
+# turn into a green weekly run. If the lookup itself fails the run fails too.
+#
+# Every `gh` call is pinned to this repository with GH_REPO below: the `upstream`
+# remote the merge adds would otherwise be what `gh` resolves, and the PR lookup
+# and creation would go to esphome/esp-web-tools.
 #
 # A push made with GITHUB_TOKEN is rejected when it changes anything under
 # .github/workflows (the token has no "workflows" permission). The merge script
 # therefore keeps the fork's .github/workflows and lists upstream's changes to
-# them in the PR body; nothing else about the merge changes.
+# them in the PR body; nothing else about the merge changes. UNTESTED: whether
+# GitHub also rejects a push whose merged-in upstream commits touched workflow
+# files while the resulting tree does not. Run this workflow once with
+# workflow_dispatch after it lands; if the push step is rejected, give that one
+# step a token with the "workflows" permission (fine-grained PAT or GitHub App).
 #
 # Repo setting needed once: Settings > Actions > General > "Allow GitHub
 # Actions to create and approve pull requests".
@@ -37,6 +46,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GH_REPO: ${{ github.repository }}
+
 concurrency:
   group: upstream-sync
   cancel-in-progress: false
@@ -46,6 +58,7 @@ jobs:
     name: Merge and test upstream
     if: github.repository != 'esphome/esp-web-tools'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
@@ -73,6 +86,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -eo pipefail
           git remote add upstream https://github.com/esphome/esp-web-tools.git
           git fetch upstream main
           echo "usha=$(git rev-parse upstream/main)" >> "$GITHUB_OUTPUT"
@@ -83,11 +97,12 @@ jobs:
             echo "Already up to date with upstream." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          open=$(gh pr list --state open --json number,createdAt,headRefName --jq '.[] | select(.headRefName | startswith("sync/upstream-")) | "#\(.number) (opened \(.createdAt))"' | tr '\n' ' ')
+          open=$(gh pr list --state open --limit 100 --json number,createdAt,headRefName --jq '.[] | select(.headRefName | startswith("sync/upstream-")) | "#\(.number) (opened \(.createdAt))"' | tr '\n' ' ')
           if [ -n "$open" ]; then
             echo "action=none" >> "$GITHUB_OUTPUT"
             echo "A sync PR is already open: $open. Not opening another; merge or close it." >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Upstream has new commits but sync PR $open is still open"
+            echo "::error::Upstream has new commits but sync PR $open is still open: merge or close it"
+            exit 1
           else
             echo "action=merge" >> "$GITHUB_OUTPUT"
           fi
@@ -130,6 +145,7 @@ jobs:
     needs: test
     if: needs.test.outputs.action == 'merge'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
@@ -210,6 +226,14 @@ jobs:
             sed 's/^/- /' "$RUNNER_TEMP/conflicts.txt"
             echo
             echo "Resolve locally: git fetch upstream && git merge upstream/main, fix the files above, run npm ci && npm test && npm run build."
+            if [ -s "$RUNNER_TEMP/workflow-changes.txt" ]; then
+              echo
+              echo "Upstream also changed these workflow files since the last common commit. They are not part of any sync PR (the sync token cannot push workflow files, and the fork keeps its own guarded copies); review them by hand:"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/workflow-changes.txt"
+              echo '```'
+            fi
           } > CONFLICTS.md
           git add CONFLICTS.md
           git commit -m "Record upstream sync conflict"
