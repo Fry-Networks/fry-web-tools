@@ -7,11 +7,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const root = path.resolve(__dirname, "..");
 const FORK = "@fry-networks/fry-web-tools";
@@ -114,6 +115,10 @@ beforeAll(() => {
     GIT_CONFIG_GLOBAL: cfg,
     GIT_CONFIG_SYSTEM: "/dev/null",
   };
+});
+
+afterAll(() => {
+  rmSync(work, { recursive: true, force: true });
 });
 
 describe("fry-sync-merge.sh", () => {
