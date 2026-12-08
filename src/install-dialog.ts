@@ -1280,7 +1280,10 @@ export class EwtInstallDialog extends LitElement {
       this._manifest.screen_presets,
     );
     const finish = async () => {
-      this._state = "INSTALL";
+      // The dashboard, not "INSTALL": entering INSTALL resets the confirm step (willUpdate), so the user landed on the
+      // "Erase User Data" confirmation of the board they had just flashed, one click from a second flash. The dashboard
+      // shows "Connecting" until the board has answered Improv (or not) and then what it runs.
+      this._state = "DASHBOARD";
       await this._initialize(true);
       this.requestUpdate();
     };

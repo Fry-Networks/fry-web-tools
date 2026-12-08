@@ -163,6 +163,8 @@ describe("the screen step of the install dialog", () => {
     await vi.waitFor(() => expect(d.initialize).toHaveBeenCalledTimes(1));
     expect(d.writes).toEqual([]);
     expect(d.el._screenMsg).toBeUndefined();
+    // C10 F3: the step after the chooser is the dashboard, never the confirm page of an install that is already done
+    expect(d.el._state).toBe("DASHBOARD");
   });
 
   it("Skip sends nothing either", async () => {
@@ -171,6 +173,7 @@ describe("the screen step of the install dialog", () => {
     button(d.host, "Skip").click();
     await vi.waitFor(() => expect(d.initialize).toHaveBeenCalledTimes(1));
     expect(d.writes).toEqual([]);
+    expect(d.el._state).toBe("DASHBOARD");
   });
 
   it.each([
@@ -194,6 +197,7 @@ describe("the screen step of the install dialog", () => {
         timeout: 5000,
       });
       expect(d.writes).toEqual([`FRY+DISPLAY=${preset}\r\n`]);
+      expect(d.el._state).toBe("DASHBOARD");
     },
   );
 });
