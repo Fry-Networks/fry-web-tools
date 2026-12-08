@@ -61,22 +61,86 @@ export const versionLabel = (
     : manifest.version;
 };
 
-const parts = (v: string): number[] | undefined => {
-  const m = /^v?(\d+(?:\.\d+)*)/.exec(v.trim());
-  return m ? m[1].split(".").map(Number) : undefined;
+/** A parsed semantic version (semver.org 2.0.0 precedence rules); build metadata is accepted and ignored. */
+interface Semver {
+  core: [string, string, string];
+  pre: string[];
+}
+
+// semver.org's own regular expression, plus one tolerated leading "v" or "V"
+// (the usual way a version is tagged). No other prefix, no fewer than three
+// numbers, no leading zeros: anything else is not a version this page can order.
+const SEMVER =
+  /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/;
+
+/** The version as a semantic version, or undefined for anything that is not a string holding one (a board may answer with anything). */
+const parseVersion = (v: unknown): Semver | undefined => {
+  const m = typeof v === "string" ? SEMVER.exec(v) : null;
+  return m
+    ? { core: [m[1], m[2], m[3]], pre: m[4] ? m[4].split(".") : [] }
+    : undefined;
 };
 
-/** `a` is a higher dotted-numeric version than `b` ("0.4.34" > "0.3.3"). Anything that does not parse is never "newer". */
-export const isNewerVersion = (a: string, b: string): boolean => {
-  const x = parts(a);
-  const y = parts(b);
-  if (!x || !y) return false;
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d > 0;
+// Digit strings without leading zeros: a longer one is bigger, equal lengths compare as text (no Number precision limits).
+const compareNumeric = (a: string, b: string): number =>
+  a.length !== b.length ? a.length - b.length : a < b ? -1 : a > b ? 1 : 0;
+
+const isNumeric = (id: string) => /^\d+$/.test(id);
+
+/** Semver precedence: negative, 0, positive. A prerelease is below its release; numeric identifiers are below alphanumeric ones. */
+const compareSemver = (x: Semver, y: Semver): number => {
+  for (let i = 0; i < 3; i++) {
+    const d = compareNumeric(x.core[i], y.core[i]);
+    if (d !== 0) return d;
   }
-  return false;
+  if (x.pre.length === 0 || y.pre.length === 0)
+    return y.pre.length - x.pre.length;
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i++) {
+    const a = x.pre[i];
+    const b = y.pre[i];
+    const d =
+      isNumeric(a) && isNumeric(b)
+        ? compareNumeric(a, b)
+        : isNumeric(a)
+          ? -1
+          : isNumeric(b)
+            ? 1
+            : a < b
+              ? -1
+              : a > b
+                ? 1
+                : 0;
+    if (d !== 0) return d;
+  }
+  return x.pre.length - y.pre.length;
 };
+
+/**
+ * `a` is a higher semantic version than `b` ("0.4.34" > "0.3.3", "0.4.35" >
+ * "0.4.35-rc1"). Anything that is not a semantic version (a missing or
+ * non-string value, "garbage", "0.4", "fry-0.4.36") is never "newer": callers
+ * that must not guess ask `isVersionUnknown` first.
+ */
+export const isNewerVersion = (a: unknown, b: unknown): boolean => {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  return !!x && !!y && compareSemver(x, y) > 0;
+};
+
+/**
+ * The board's answer and the version this manifest installs on it cannot be
+ * ordered (one is not a semantic version, or the board sent no version at
+ * all), so the page cannot say whether installing would be a downgrade. The
+ * dialog then offers nothing and says so: a guard that cannot read its input
+ * fails closed.
+ */
+export const isVersionUnknown = (
+  manifest: VersionedManifest,
+  chipFamily: string | undefined,
+  deviceVersion: unknown,
+): boolean =>
+  !parseVersion(deviceVersion) ||
+  !parseVersion(targetVersion(manifest, chipFamily));
 
 /**
  * The manifest labels this chip's build with a version of its own that differs
@@ -94,7 +158,7 @@ export const isHeldBuild = (
 
 /**
  * What this manifest installs on a device of `chipFamily` is OLDER than what
- * the device already runs (dotted-numeric compare, any chip). Installing it
+ * the device already runs (semantic-version compare, any chip). Installing it
  * would be a downgrade. It happens on purpose-built "previous release"
  * manifests, and by accident whenever a page serves release X while boards
  * already run X+1 (the flasher is moved only after the OTA canary).
@@ -102,7 +166,7 @@ export const isHeldBuild = (
 export const isTargetBelowDevice = (
   manifest: VersionedManifest,
   chipFamily: string | undefined,
-  deviceVersion: string,
+  deviceVersion: unknown,
 ): boolean =>
   isNewerVersion(deviceVersion, targetVersion(manifest, chipFamily));
 

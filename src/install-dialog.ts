@@ -1,11 +1,13 @@
 import { LitElement, html, PropertyValues, css, TemplateResult } from "lit";
 import { state } from "lit/decorators.js";
 import { formatFirmwareTitle } from "./util/format-firmware-title";
+import { httpUrl } from "./util/http-url";
 import {
   allowsDowngrade,
   hasBuildFor,
   isHeldBuild,
   isTargetBelowDevice,
+  isVersionUnknown,
   targetVersion,
   versionLabel,
 } from "./util/target-version";
@@ -99,6 +101,11 @@ const SCREEN_INTRO_KEEP =
   "Which screen does this board have? The first option sends nothing: a board keeps the screen it already has stored (a new board has none, and then only looks for an I2C OLED on its default pins). Any other pick replaces the stored one.";
 const SCREEN_INTRO_ERASED =
   "The board was erased, so it has no stored screen. Which screen does this board have? Pick one, or Skip: a board with none stored only looks for an I2C OLED on its default pins.";
+
+// The board gave this page no version to compare (it did not answer Improv within the window, or Improv is off): an Install over it
+// may replace a NEWER release, and the page has no way to know. Said where the Install is offered and again on the confirm page.
+const NO_VERSION_NOTICE =
+  "Your board did not say which version it runs (a blank board never does), so this page cannot check that it is not newer than this one. Install replaces whatever is on the board.";
 
 export class EwtInstallDialog extends LitElement {
   public port!: SerialPort;
@@ -268,10 +275,33 @@ export class EwtInstallDialog extends LitElement {
           <ew-list-item>
             <div slot="headline">Connected to ${this._info!.name}</div>
             <div slot="supporting-text">
-              ${this._info!.firmware}&nbsp;${this._info!.version}
-              (${this._info!.chipFamily})
+              ${this._info!.firmware}&nbsp;${this._deviceVersionText}
+              ${this._info!.chipFamily ? `(${this._info!.chipFamily})` : ""}
             </div>
           </ew-list-item>
+          ${
+            this._isVersionUnknown
+              ? html`
+                  <ew-list-item>
+                    <div slot="headline">
+                      This page cannot tell which version your board runs
+                    </div>
+                    <div slot="supporting-text">
+                      Your board reported
+                      ${
+                        this._reportedVersion === undefined
+                          ? "no version"
+                          : `"${this._reportedVersion}"`
+                      },
+                      which this page cannot compare with the
+                      ${this._targetVersion} it installs here, so nothing is
+                      offered: it could not tell whether that would be a
+                      downgrade.
+                    </div>
+                  </ew-list-item>
+                `
+              : ""
+          }
           ${
             this._isNewerThanPage
               ? html`
@@ -307,7 +337,10 @@ export class EwtInstallDialog extends LitElement {
               : ""
           }
           ${
-            !this._isSameVersion && !this._isNewerThanPage && !this._hasNoBuild
+            !this._isSameVersion &&
+            !this._isNewerThanPage &&
+            !this._hasNoBuild &&
+            !this._isVersionUnknown
               ? html`
                   <ew-list-item
                     type="button"
@@ -449,6 +482,10 @@ export class EwtInstallDialog extends LitElement {
     content = html`
       <div slot="content">
         <ew-list>
+          <ew-list-item>
+            <div slot="headline">Version not reported</div>
+            <div slot="supporting-text">${NO_VERSION_NOTICE}</div>
+          </ew-list-item>
           <ew-list-item
             type="button"
             @click=${() => {
@@ -517,7 +554,7 @@ export class EwtInstallDialog extends LitElement {
       heading = undefined;
       const showSetupLinks =
         !this._wasProvisioned &&
-        (this._client!.nextUrl !== undefined ||
+        (this._nextUrl !== undefined ||
           "home_assistant_domain" in this._manifest);
       content = html`
         <div slot="content">
@@ -530,12 +567,12 @@ export class EwtInstallDialog extends LitElement {
               ? html`
                   <ew-list>
                     ${
-                      this._client!.nextUrl === undefined
+                      this._nextUrl === undefined
                         ? ""
                         : html`
                             <ew-list-item
                               type="link"
-                              href=${this._client!.nextUrl}
+                              href=${this._nextUrl}
                               target="_blank"
                               @click=${() => {
                                 this._state = "DASHBOARD";
@@ -785,7 +822,7 @@ export class EwtInstallDialog extends LitElement {
           ${
             isUpdate
               ? html`Your device is running
-                  ${this._info!.firmware}&nbsp;${this._info!.version}.<br /><br />`
+                  ${this._info!.firmware}&nbsp;${this._deviceVersionText}.<br /><br />`
               : ""
           }
           Do you want to ${action}
@@ -793,9 +830,10 @@ export class EwtInstallDialog extends LitElement {
           ${
             isDowngrade
               ? html`<br /><br />${this._versionLabel} is OLDER than the
-                  ${this._info!.version} your board runs.`
+                  ${this._deviceVersionText} your board runs.`
               : ""
           }
+          ${!this._info ? html`<br /><br />${NO_VERSION_NOTICE}` : ""}
           ${
             this._installErase
               ? html`<br /><br />All data on the device will be erased.`
@@ -998,9 +1036,14 @@ export class EwtInstallDialog extends LitElement {
     );
   }
 
+  /** The URL the board reports for its next step, only when it is a web address: it goes into an href (see util/http-url). */
+  private get _nextUrl(): string | undefined {
+    return httpUrl(this._client?.nextUrl);
+  }
+
   // Devices online via another interface report their URL in the network state.
   private get _deviceUrl(): string | undefined {
-    return this._client?.nextUrl ?? this._client?.networkState?.urls[0];
+    return this._nextUrl ?? httpUrl(this._client?.networkState?.urls[0]);
   }
 
   /**
@@ -1483,6 +1526,36 @@ export class EwtInstallDialog extends LitElement {
    */
   private get _isSameVersion() {
     return this._isSameFirmware && this._info!.version === this._targetVersion;
+  }
+
+  /** The version the board reported, when it is a non-empty string (a malformed Improv answer has none). */
+  private get _reportedVersion(): string | undefined {
+    const v: unknown = this._info?.version;
+    return typeof v === "string" && v !== "" ? v : undefined;
+  }
+
+  /** What the dashboard prints after the firmware name: never "undefined". */
+  private get _deviceVersionText() {
+    return this._reportedVersion ?? "(version unknown)";
+  }
+
+  /**
+   * Fry firmware answered, this manifest has a build for the chip, the version
+   * is not the one it installs, and the two cannot be ordered (the board sent
+   * no version, or something that is not a semantic version). The guard cannot
+   * read its input, so nothing is offered: it fails closed, never open.
+   */
+  private get _isVersionUnknown() {
+    return (
+      this._isSameFirmware &&
+      !this._hasNoBuild &&
+      !this._isSameVersion &&
+      isVersionUnknown(
+        this._manifest,
+        this._info!.chipFamily,
+        this._info!.version,
+      )
+    );
   }
 
   /**

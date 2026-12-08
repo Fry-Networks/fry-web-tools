@@ -21,6 +21,7 @@ export default defineConfig({
         "src/util/serial.ts",
         "src/util/format-firmware-title.ts",
         "src/util/target-version.ts",
+        "src/util/http-url.ts",
         "src/no-port-picked/index.ts",
       ],
       thresholds: {

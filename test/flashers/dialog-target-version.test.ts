@@ -275,13 +275,15 @@ describe("a board that is newer than the version the page installs is offered no
     expect(d.dashboard()).toMatch(/\bInstall\b/);
   });
 
-  it("a version that does not parse is never called newer: the board keeps the upstream Update", async () => {
+  it("a version that does not parse is never called newer, and (C14-F3) nothing is offered either: the guard fails closed", async () => {
     const d = await open(
       { firmware: "Fry Firmware", version: "dev-build", chipFamily: "ESP32" },
       PAGE_MANIFEST,
     );
     expect(d.el._isNewerThanPage).toBe(false);
-    expect(d.dashboard()).toMatch(/\bUpdate\b/);
+    expect(d.el._isVersionUnknown).toBe(true);
+    expect(d.dashboard()).not.toMatch(/\bUpdate\b/);
+    expect(d.dashboard()).not.toMatch(/\bInstall\b/);
   });
 });
 

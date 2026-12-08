@@ -5,6 +5,7 @@ import {
   isHeldBuild,
   isNewerVersion,
   isTargetBelowDevice,
+  isVersionUnknown,
   targetVersion,
   versionLabel,
 } from "../src/util/target-version";
@@ -85,27 +86,114 @@ describe("versionLabel (what the confirm text prints)", () => {
   });
 });
 
-describe("isNewerVersion", () => {
+describe("isNewerVersion (strict semantic versions)", () => {
   it.each([
     ["0.4.34", "0.3.3", true],
     ["0.4.34", "0.4.33", true],
     ["0.4.34", "0.4.34", false],
     ["0.3.3", "0.4.34", false],
     ["0.10.0", "0.9.9", true],
-    ["1.0", "0.9.9", true],
-    ["1.0.0", "1.0", false],
-    ["1.0", "1.0.1", false],
-    ["1.0.1", "1.0", true],
+    ["0.4.35", "0.4.4", true],
+    ["0.4.4", "0.4.35", false],
+    ["1.0.0", "0.9.9", true],
+    ["10.0.0", "9.0.0", true],
+    ["99999999999999999999.0.0", "99999999999999999998.0.0", true],
     ["v0.4.34", "0.3.3", true],
-    ["0.4.34-rc1", "0.4.33", true],
+    ["V0.4.36", "0.4.35", true],
+    ["0.4.35", "v0.4.35", false],
+    // build metadata is ignored by precedence
+    ["0.4.36+dirty", "0.4.36", false],
+    ["0.4.36+build5", "0.4.35", true],
   ])("%s newer than %s is %s", (a, b, want) => {
     expect(isNewerVersion(a, b)).toBe(want);
   });
 
-  it("never calls an unparseable version newer", () => {
-    expect(isNewerVersion("unknown", "0.3.3")).toBe(false);
-    expect(isNewerVersion("0.4.34", "unknown")).toBe(false);
-    expect(isNewerVersion("", "")).toBe(false);
+  // semver.org precedence: a prerelease is below its release, identifiers compare one by one
+  it.each([
+    ["0.4.35", "0.4.35-rc1", true],
+    ["0.4.35-rc1", "0.4.35", false],
+    ["0.4.35-rc1", "0.4.34", true],
+    ["0.4.35-rc2", "0.4.35-rc1", true],
+    ["0.4.35-rc1", "0.4.35-rc2", false],
+    ["0.4.35-rc.10", "0.4.35-rc.9", true],
+    ["0.4.35-rc.1", "0.4.35-rc", true],
+    ["0.4.35-rc", "0.4.35-rc.1", false],
+    ["0.4.35-alpha", "0.4.35-1", true],
+    ["0.4.35-1", "0.4.35-alpha", false],
+    ["0.4.35-beta", "0.4.35-alpha", true],
+    ["0.4.35-alpha", "0.4.35-beta", false],
+    ["0.4.35-rc1", "0.4.35-rc1", false],
+    ["0.4.35-rc.1.2", "0.4.35-rc.1.2", false],
+  ])("%s newer than %s is %s", (a, b, want) => {
+    expect(isNewerVersion(a, b)).toBe(want);
+  });
+
+  it.each([
+    "",
+    "unknown",
+    "garbage",
+    "dev-build",
+    "fry-0.4.36",
+    "0.4",
+    "1",
+    "1.0",
+    "0.4.34.1",
+    "0.4.x",
+    "00.4.34",
+    "0.04.34",
+    "0.4.34-",
+    "0.4.34-01",
+    "0.4.34+",
+    "0.4.34 ",
+    " 0.4.34",
+    "vv0.4.34",
+    "0.4.34\n",
+  ])("%j is not a semantic version: never newer, never older", (v) => {
+    expect(isNewerVersion(v, "0.3.3")).toBe(false);
+    expect(isNewerVersion("0.4.34", v)).toBe(false);
+  });
+
+  it("is false for anything that is not a string", () => {
+    for (const v of [undefined, null, 5, {}, [], true]) {
+      expect(isNewerVersion(v, "0.3.3")).toBe(false);
+      expect(isNewerVersion("0.4.34", v)).toBe(false);
+    }
+  });
+});
+
+describe("isVersionUnknown (the guard cannot read the board's answer)", () => {
+  const m = manifest;
+  it("is false when the board's version and the chip's target are both semantic versions", () => {
+    expect(isVersionUnknown(m, "ESP32", "0.4.35")).toBe(false);
+    expect(isVersionUnknown(m, "ESP32", "v0.4.30")).toBe(false);
+    expect(isVersionUnknown(m, "ESP32", "0.4.35-rc1")).toBe(false);
+    expect(isVersionUnknown(m, "ESP8266", "0.3.2")).toBe(false);
+  });
+
+  it.each([
+    undefined,
+    null,
+    5,
+    {},
+    [],
+    "",
+    "garbage",
+    "fry-0.4.36",
+    "0.4",
+    "1.0",
+  ])("is true for the board version %j", (v) => {
+    expect(isVersionUnknown(m, "ESP32", v)).toBe(true);
+  });
+
+  it("is true when the version THIS manifest installs is not one either", () => {
+    const odd = { version: "nightly", builds: [] } as any;
+    expect(isVersionUnknown(odd, "ESP32", "0.4.35")).toBe(true);
+    const oddChip = {
+      version: "0.4.34",
+      builds: [{ chipFamily: "ESP8266", version: "held", parts: [] }],
+    } as any;
+    expect(isVersionUnknown(oddChip, "ESP8266", "0.3.2")).toBe(true);
+    expect(isVersionUnknown(oddChip, "ESP32", "0.4.30")).toBe(false);
   });
 });
 
@@ -135,12 +223,20 @@ describe("isTargetBelowDevice (what the manifest installs is older than what the
     expect(isTargetBelowDevice(manifest, "ESP8266", "0.3.4")).toBe(true);
   });
 
-  it("is false for the target version itself, an older device, or a version that does not parse", () => {
+  it("is false for the target version itself, an older device, or a version that does not parse (the dialog asks isVersionUnknown for those)", () => {
     expect(isTargetBelowDevice(manifest, "ESP32", "0.4.34")).toBe(false);
     expect(isTargetBelowDevice(manifest, "ESP32", "0.4.33")).toBe(false);
     expect(isTargetBelowDevice(manifest, "ESP8266", "0.3.3")).toBe(false);
     expect(isTargetBelowDevice(manifest, "ESP8266", "0.3.1")).toBe(false);
     expect(isTargetBelowDevice(manifest, "ESP32", "unknown")).toBe(false);
+    expect(isTargetBelowDevice(manifest, "ESP32", undefined)).toBe(false);
+  });
+
+  it("is true for a board on a release when the manifest advertises that release's prerelease (target 0.4.35-rc1, board 0.4.35)", () => {
+    const rc = { version: "0.4.35-rc1", builds: [] } as any;
+    expect(isTargetBelowDevice(rc, "ESP32", "0.4.35")).toBe(true);
+    expect(isTargetBelowDevice(rc, "ESP32", "0.4.35-rc1")).toBe(false);
+    expect(isTargetBelowDevice(rc, "ESP32", "0.4.34")).toBe(false);
   });
 
   it("uses the manifest version for a chip with no build or no chip", () => {

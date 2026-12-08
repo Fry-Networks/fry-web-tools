@@ -78,6 +78,10 @@ export interface ImprovInfo {
   chipFamily?: string;
   name?: string;
   state?: number;
+  /** Answer the device-info request with exactly these strings (a malformed answer: fewer than the four Improv defines). */
+  strings?: string[];
+  /** Answer the current-state request (the first Improv exchange) this many ms late: a busy board. The dialog waits 1.5 s for it. */
+  answerDelayMs?: number;
 }
 
 export interface FakeFlashWrite {
@@ -197,15 +201,20 @@ export class FakeBoard {
         const cmd = chunk[i + 9];
         const a = this.improv;
         if (cmd === 2) {
-          this.send(improvPacket(1, [a.state ?? 2]));
+          const state = () => this.send(improvPacket(1, [a.state ?? 2]));
+          if (a.answerDelayMs) setTimeout(state, a.answerDelayMs);
+          else state();
         } else if (cmd === 3) {
           this.send(
-            rpcResult(3, [
-              a.firmware,
-              a.version,
-              a.chipFamily ?? this.chip,
-              a.name ?? "FRY-TEST",
-            ]),
+            rpcResult(
+              3,
+              a.strings ?? [
+                a.firmware,
+                a.version,
+                a.chipFamily ?? this.chip,
+                a.name ?? "FRY-TEST",
+              ],
+            ),
           );
         } else {
           this.send(improvPacket(2, [0x02]));
