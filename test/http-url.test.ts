@@ -33,7 +33,18 @@ describe("httpUrl (a board-reported URL is linked only when it is a web address)
   });
 
   it("drops anything that is not a string", () => {
-    for (const v of [undefined, null, 5, {}, [], true, () => "https://x/"]) {
+    const readsAsUrl = { toString: () => "https://x/" };
+    for (const v of [
+      undefined,
+      null,
+      5,
+      {},
+      [],
+      true,
+      () => "https://x/",
+      ["https://x/"],
+      readsAsUrl,
+    ]) {
       expect(httpUrl(v)).toBeUndefined();
     }
   });

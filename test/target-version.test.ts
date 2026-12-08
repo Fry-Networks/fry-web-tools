@@ -159,6 +159,14 @@ describe("isNewerVersion (strict semantic versions)", () => {
       expect(isNewerVersion("0.4.34", v)).toBe(false);
     }
   });
+
+  it("is false for a non-string that would READ as a version once turned into text (an array, an object with a toString)", () => {
+    const asText = { toString: () => "0.9.9" };
+    for (const v of [["0.9.9"], asText]) {
+      expect(isNewerVersion(v, "0.3.3")).toBe(false);
+      expect(isNewerVersion("0.4.34", v)).toBe(false);
+    }
+  });
 });
 
 describe("isVersionUnknown (the guard cannot read the board's answer)", () => {
@@ -183,6 +191,13 @@ describe("isVersionUnknown (the guard cannot read the board's answer)", () => {
     "1.0",
   ])("is true for the board version %j", (v) => {
     expect(isVersionUnknown(m, "ESP32", v)).toBe(true);
+  });
+
+  it("is true for a non-string that would read as a version once turned into text", () => {
+    expect(isVersionUnknown(m, "ESP32", ["0.4.35"])).toBe(true);
+    expect(isVersionUnknown(m, "ESP32", { toString: () => "0.4.35" })).toBe(
+      true,
+    );
   });
 
   it("is true when the version THIS manifest installs is not one either", () => {

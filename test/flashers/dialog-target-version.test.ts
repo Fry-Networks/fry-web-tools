@@ -107,7 +107,7 @@ describe("the update prompt names the version the chip's own build installs", ()
   it("a different firmware on an ESP8266 is a plain install of the build's version", async () => {
     const d = await open({
       firmware: "Something Else",
-      version: "1.0",
+      version: "1.0.0",
       chipFamily: "ESP8266",
     });
     const t = d.confirm();
@@ -265,10 +265,12 @@ describe("a board that is newer than the version the page installs is offered no
     expect(older.dashboard()).not.toContain("This page installs");
   });
 
+  // the version must be a semantic version ("9.9.9"): "9.9" is unreadable, so the guard would stay out of the way for that reason and this
+  // test would pass even if the guard ignored whose firmware it is (a mutant run found exactly that after the strict-semver change)
   it("another firmware on the board is a plain install, whatever its version", async () => {
     const d = await open({
       firmware: "Something Else",
-      version: "9.9",
+      version: "9.9.9",
       chipFamily: "ESP8266",
     });
     expect(d.el._isNewerThanPage).toBe(false);
@@ -349,7 +351,7 @@ describe("the dedicated previous-release manifest (allow_downgrade) says 'downgr
 
   it("another firmware on the board is a plain install on the previous-release button", async () => {
     const d = await open(
-      { firmware: "Something Else", version: "9.9", chipFamily: "ESP8266" },
+      { firmware: "Something Else", version: "9.9.9", chipFamily: "ESP8266" },
       HOLD_MANIFEST,
     );
     expect(d.el._isDowngrade).toBe(false);
@@ -403,6 +405,42 @@ describe("a chip the manifest has no build for gets no Install, Update or Erase 
       expect(t).not.toMatch(/\bUpdate\b|\bInstall\b|Downgrade/);
     },
   );
+
+  it.each([
+    ["ESP32", HOLD_MANIFEST, "garbage"],
+    ["RP2040", MANIFEST, "fry-0.4.36"],
+    ["ESP32-C3", HOLD_MANIFEST, ""],
+  ])(
+    "a %s with a version the page cannot read gets only the no-firmware line, not the 'cannot tell which version' notice as well",
+    async (chipFamily, manifest, version) => {
+      const d = await open(
+        { firmware: "Fry Firmware", version, chipFamily },
+        manifest,
+      );
+      expect(d.el._hasNoBuild).toBe(true);
+      expect(d.el._isVersionUnknown).toBe(false);
+      const t = d.dashboard();
+      expect(t).toContain(`This button has no firmware for ${chipFamily}`);
+      expect(t).not.toContain("cannot tell which version");
+      expect(t).not.toMatch(/\bUpdate\b|\bInstall\b|Downgrade/);
+    },
+  );
+
+  it("the confirm page never prints 'undefined' for a board that sent no version (defence in depth: the dashboard offers it nothing, but the page can be rendered)", async () => {
+    const d = await open(
+      {
+        firmware: "Fry Firmware",
+        version: undefined as any,
+        chipFamily: "ESP32",
+      },
+      MANIFEST,
+    );
+    const t = d.confirm();
+    expect(t).toContain(
+      "Your device is running Fry Firmware (version unknown)",
+    );
+    expect(t).not.toContain("undefined");
+  });
 
   it("a Pico on the plain button (no RP2040 build)", async () => {
     const d = await open(

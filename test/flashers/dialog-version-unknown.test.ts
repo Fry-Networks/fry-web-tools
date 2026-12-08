@@ -34,6 +34,13 @@ const MANIFESTS: Record<string, any> = {
       esp("ESP8266", "fw/hold/firmware-esp8266.bin", "0.3.3"),
     ],
   },
+  // a manifest whose own version is not a semantic version (a nightly build)
+  "manifest-nightly.json": {
+    name: FRY,
+    version: "nightly",
+    new_install_prompt_erase: true,
+    builds: [esp("ESP32", "fw/firmware-esp32.bin")],
+  },
   // a manifest that advertises a prerelease
   "manifest-rc.json": {
     name: FRY,
@@ -236,6 +243,21 @@ describe("F3: the no-downgrade guard reads strict semantic versions and fails cl
     expect(all.some((i) => /^(Update|Install)$/.test(i))).toBe(false);
     expect(all.some((i) => /cannot tell which version/.test(i))).toBe(false);
     expect(all).toContain("Erase User Data");
+  });
+
+  it("a board running the very text the manifest installs is up to date even when that text is not a semantic version (no 'cannot tell' line, Erase User Data stays)", async () => {
+    await open(answer("nightly"), "ESP32", "manifest-nightly.json");
+    const all = items();
+    expect(all.some((i) => /^(Update|Install)$/.test(i))).toBe(false);
+    expect(all.some((i) => /cannot tell which version/.test(i))).toBe(false);
+    expect(all).toContain("Erase User Data");
+  });
+
+  it("a board on another version, under a manifest that is not a semantic version either, is told the page cannot tell, and offered nothing", async () => {
+    await open(answer("0.4.30"), "ESP32", "manifest-nightly.json");
+    const all = items();
+    expect(all.some((i) => /^(Update|Install)$/.test(i))).toBe(false);
+    expect(all.some((i) => /cannot tell which version/.test(i))).toBe(true);
   });
 
   it("a different firmware is never held up by an unreadable version: a plain Install", async () => {
