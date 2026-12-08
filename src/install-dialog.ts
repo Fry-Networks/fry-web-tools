@@ -1,6 +1,7 @@
 import { LitElement, html, PropertyValues, css, TemplateResult } from "lit";
 import { state } from "lit/decorators.js";
 import { formatFirmwareTitle } from "./util/format-firmware-title";
+import { targetVersion } from "./util/target-version";
 import "./components/ew-text-button";
 import "./components/ew-list";
 import "./components/ew-list-item";
@@ -721,7 +722,7 @@ export class EwtInstallDialog extends LitElement {
               : ""
           }
           Do you want to ${action}
-          ${this._manifest.name}&nbsp;${this._manifest.version}?
+          ${this._manifest.name}&nbsp;${this._targetVersion}?
           ${
             this._installErase
               ? html`<br /><br />All data on the device will be erased.`
@@ -1398,9 +1399,15 @@ export class EwtInstallDialog extends LitElement {
    * Return if the device runs same firmware and version as manifest.
    */
   private get _isSameVersion() {
-    return (
-      this._isSameFirmware && this._info!.version === this._manifest.version
-    );
+    return this._isSameFirmware && this._info!.version === this._targetVersion;
+  }
+
+  /**
+   * The version the manifest installs on this device: its chip's build
+   * `version` when the manifest labels one, else the manifest's version.
+   */
+  private get _targetVersion() {
+    return targetVersion(this._manifest, this._info?.chipFamily);
   }
 
   private async _closeClientWithoutEvents(client: ImprovSerial) {

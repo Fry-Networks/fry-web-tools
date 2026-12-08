@@ -1,6 +1,13 @@
 import { render } from "lit";
 import { describe, expect, it, vi } from "vitest";
-import { defaultChoice } from "../../src/flashers/display-preset.js";
+
+// What the dialog's flash() calls back with: the test drives it, so the dialog's own FINISHED handler runs (the real handler, not a copy).
+const flashDriver = vi.hoisted(() => ({
+  run: undefined as undefined | ((report: (state: unknown) => void) => void),
+}));
+vi.mock("../../src/flash", () => ({
+  flash: async (report: (state: unknown) => void) => flashDriver.run?.(report),
+}));
 
 // The screen step of the real install dialog (src/install-dialog.ts), rendered in happy-dom with a fake serial port: what the user
 // sees, and what is written to the board when they press Skip or Apply.
@@ -19,6 +26,8 @@ const fakePort = () => {
   const writes: string[] = [];
   let ctl!: ReadableStreamDefaultController<Uint8Array>;
   const port = {
+    close: async () => {},
+    open: async () => {},
     readable: new ReadableStream<Uint8Array>({ start: (c) => void (ctl = c) }),
     writable: new WritableStream<Uint8Array>({
       write(chunk) {
@@ -50,13 +59,15 @@ if (!("attachInternals" in HTMLElement.prototype)) {
   };
 }
 
-/** The dialog as the FINISHED handler leaves it when it shows the screen step for `chip`. */
+/**
+ * The real dialog on its screen step for `chip`. Only the inputs the install flow would have set are set here (the manifest, the chip,
+ * the state); the chooser's own state (_screenChoice) is NOT seeded: it is whatever the dialog starts with.
+ */
 const open = async (chip: string) => {
   await import("../../src/install-dialog.js");
   const el: any = document.createElement("ewt-install-dialog");
   el._manifest = MANIFEST;
   el._screenChip = chip;
-  el._screenChoice = defaultChoice();
   el._state = "SCREEN";
   const initialize = vi.fn(async () => {});
   el._initialize = initialize;
@@ -83,6 +94,37 @@ const button = (host: HTMLElement, text: string) =>
   ) as HTMLElement;
 
 describe("the screen step of the install dialog", () => {
+  it("a freshly created dialog starts on 'keep' (nothing seeded by the test), and Apply on it writes nothing", async () => {
+    const d = await open("ESP32-S3");
+    expect(d.el._screenChoice).toBe("keep");
+    d.draw();
+    const checked = radios(d.host).filter((r) => r.checked);
+    expect(checked.map(labelOf)).toEqual(["Keep current screen setting"]);
+    button(d.host, "Apply").click();
+    await vi.waitFor(() => expect(d.initialize).toHaveBeenCalledTimes(1));
+    expect(d.writes).toEqual([]);
+  });
+
+  it("after an install FINISHES the chooser is back on 'keep', even if a previous install left another pick behind", async () => {
+    const d = await open("ESP32");
+    d.el._screenChoice = "cyd"; // what the user picked (and applied) in an earlier install in this dialog
+    d.el._state = "DASHBOARD";
+    d.el._installErase = false;
+    flashDriver.run = (report) =>
+      report({ state: "finished", message: "done", chipFamily: "ESP32" });
+    await d.el._confirmInstall();
+    await vi.waitFor(() => expect(d.el._state).toBe("SCREEN"));
+    expect(d.el._screenChip).toBe("ESP32");
+    expect(d.el._screenChoice).toBe("keep");
+    d.draw();
+    expect(
+      radios(d.host)
+        .filter((r) => r.checked)
+        .map(labelOf),
+    ).toEqual(["Keep current screen setting"]);
+    flashDriver.run = undefined;
+  });
+
   it("offers 'Keep current screen setting' first and preselected, then the manifest's presets with their labels", async () => {
     const d = await open("ESP32-S3");
     expect(d.draw()).toBe("Select your screen");

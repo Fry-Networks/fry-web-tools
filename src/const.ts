@@ -42,6 +42,12 @@ export interface Build {
     offset: number;
   }[];
   serialType?: "cdc" | "uart";
+  /**
+   * Fry fork: the version of THIS build when it is not the manifest's (a chip
+   * held back at an older release). The update prompt and the same-version
+   * check use it for a device of this chip family; see util/target-version.ts.
+   */
+  version?: string;
   /** Used by firmware for OTA updates, ignored by ESP Web Tools. */
   ota?: OtaInfo;
 }
