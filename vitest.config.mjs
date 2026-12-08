@@ -2,7 +2,14 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   // src/**/ files are outside tsconfig's include ("src/*"), so Lit's @property/@state decorators are not lowered for them by default
-  oxc: { decorator: { legacy: true } },
+  // The same class-field semantics as tsc (target es2019, no define): a decorated Lit field without an initializer emits nothing,
+  // one with an initializer is assigned in the constructor, so the @property / @state accessors on the prototype keep working
+  // when a test mounts a component and lets it update.
+  oxc: {
+    decorator: { legacy: true },
+    typescript: { removeClassFieldsWithoutInitializer: true },
+    assumptions: { setPublicClassFields: true },
+  },
   test: {
     environment: "happy-dom",
     include: ["test/**/*.test.ts"],

@@ -1,7 +1,11 @@
 import { LitElement, html, PropertyValues, css, TemplateResult } from "lit";
 import { state } from "lit/decorators.js";
 import { formatFirmwareTitle } from "./util/format-firmware-title";
-import { targetVersion } from "./util/target-version";
+import {
+  isHeldBelowDevice,
+  targetVersion,
+  versionLabel,
+} from "./util/target-version";
 import "./components/ew-text-button";
 import "./components/ew-list";
 import "./components/ew-list-item";
@@ -259,7 +263,23 @@ export class EwtInstallDialog extends LitElement {
             </div>
           </ew-list-item>
           ${
-            !this._isSameVersion
+            this._isHeldBelowDevice
+              ? html`
+                  <ew-list-item>
+                    <div slot="headline">
+                      This page holds ${this._info!.chipFamily} at
+                      ${this._targetVersion}
+                    </div>
+                    <div slot="supporting-text">
+                      Your board runs ${this._info!.version}, which is newer, so
+                      nothing is offered.
+                    </div>
+                  </ew-list-item>
+                `
+              : ""
+          }
+          ${
+            !this._isSameVersion && !this._isHeldBelowDevice
               ? html`
                   <ew-list-item
                     type="button"
@@ -722,7 +742,7 @@ export class EwtInstallDialog extends LitElement {
               : ""
           }
           Do you want to ${action}
-          ${this._manifest.name}&nbsp;${this._targetVersion}?
+          ${this._manifest.name}&nbsp;${this._versionLabel}?
           ${
             this._installErase
               ? html`<br /><br />All data on the device will be erased.`
@@ -1408,6 +1428,28 @@ export class EwtInstallDialog extends LitElement {
    */
   private get _targetVersion() {
     return targetVersion(this._manifest, this._info?.chipFamily);
+  }
+
+  /**
+   * What the confirm text prints. With no Improv answer the chip is unknown
+   * until esptool reports it, so a manifest that holds one chip at another
+   * version names both ("0.4.34 (ESP8266: 0.3.3)"), never a single version
+   * the part about to be written may not carry.
+   */
+  private get _versionLabel() {
+    return versionLabel(this._manifest, this._info?.chipFamily);
+  }
+
+  /** The board runs something newer than the version this page holds its chip at: no downgrade is offered. */
+  private get _isHeldBelowDevice() {
+    return (
+      this._isSameFirmware &&
+      isHeldBelowDevice(
+        this._manifest,
+        this._info!.chipFamily,
+        this._info!.version,
+      )
+    );
   }
 
   private async _closeClientWithoutEvents(client: ImprovSerial) {
