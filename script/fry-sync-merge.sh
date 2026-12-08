@@ -6,8 +6,20 @@
 # Run it from a copy outside the work tree (with fry-keep-identity.mjs next to
 # it): the merge must not be able to swap the script that is running.
 # Leaves sync/upstream-<date> checked out on a clean merge. Writes
-# conflict=true|false and tree=<sha> to $GITHUB_OUTPUT and the conflicting
-# files to $RUNNER_TEMP/conflicts.txt.
+# conflict=true|false and tree=<sha> to $GITHUB_OUTPUT, the conflicting files to
+# $RUNNER_TEMP/conflicts.txt and what upstream changed under .github/workflows
+# (not applied, see below) to $RUNNER_TEMP/workflow-changes.txt.
+#
+# The merge commit is the upstream merge plus two deliberate resolutions:
+#  - .github/workflows keeps the fork's files. A push made with GITHUB_TOKEN is
+#    rejected when it changes workflow files (the token has no "workflows"
+#    permission), and the fork's copies of upstream's publish/release/Pages
+#    workflows carry the guard that keeps them from running here. Upstream's
+#    workflow changes are listed in the PR for a human to apply.
+#  - package.json / package-lock.json, only when they conflict: upstream's
+#    content, the fork's name, version, private flag and scripts
+#    (fry-keep-identity.mjs).
+# Any other conflict aborts the merge and reports conflict=true.
 set -euo pipefail
 usha=$1
 date=$2
@@ -25,22 +37,32 @@ git cat-file -e "$usha^{commit}"
 
 git show "$base:package.json" > "$tmp/fork-package.json"
 git checkout -B "sync/upstream-$date" "$base"
-if git merge --no-ff --no-edit -m "Merge upstream esphome/esp-web-tools main ($short)" "$usha"; then
-  echo "conflict=false" >> "$out"
-else
+
+# What upstream changed under .github/workflows since the last common commit.
+mb=$(git merge-base "$base" "$usha")
+git diff --name-status "$mb" "$usha" -- .github/workflows > "$tmp/workflow-changes.txt"
+
+if ! git merge --no-ff --no-commit "$usha"; then
   git diff --name-only --diff-filter=U > "$tmp/conflicts.txt"
-  # package.json / package-lock.json only clash on name+version: keep the
-  # fork identity and take everything else from upstream.
-  if ! grep -qvxE 'package(-lock)?\.json' "$tmp/conflicts.txt"; then
-    git checkout --theirs package.json package-lock.json
-    node "$here/fry-keep-identity.mjs" "$tmp/fork-package.json"
-    git add package.json package-lock.json
-    git commit --no-edit
-    echo "conflict=false" >> "$out"
-  else
+  if grep -qvxE 'package(-lock)?\.json|\.github/workflows/.+' "$tmp/conflicts.txt"; then
     git merge --abort
     echo "conflict=true" >> "$out"
     exit 0
   fi
+  # Only files that are resolved below remain: take upstream's package files
+  # (identity is put back afterwards); workflow files are reset to the fork's.
+  if grep -qxE 'package(-lock)?\.json' "$tmp/conflicts.txt"; then
+    for f in package.json package-lock.json; do
+      if grep -qxF "$f" "$tmp/conflicts.txt"; then git checkout --theirs -- "$f"; fi
+    done
+    node "$here/fry-keep-identity.mjs" "$tmp/fork-package.json"
+    git add package.json package-lock.json
+  fi
 fi
+
+git rm -rfq --ignore-unmatch -- .github/workflows
+git checkout "$base" -- .github/workflows
+
+git commit -q -m "Merge upstream esphome/esp-web-tools main ($short)"
+echo "conflict=false" >> "$out"
 echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$out"
