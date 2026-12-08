@@ -6,15 +6,24 @@
 # write token, re-does the identical merge of the same two commits, checks the
 # resulting tree equals the tested tree, and pushes sync/upstream-<date> with
 # an explicit token in that one step. A PR opened with GITHUB_TOKEN does not
-# trigger other workflows, so the test job is the gate. A conflicting merge is
-# aborted; a draft PR with a CONFLICTS.md note (no conflict markers) lists the
-# files and the publish job fails so it shows up red. Issues are disabled on
+# trigger other workflows, so the test job is the gate. Issues are disabled on
 # forks, which is why a PR is used.
 #
-# A push made with GITHUB_TOKEN is rejected when the merged commits change
-# anything under .github/workflows (the token has no "workflows" permission).
-# The publish job then fails and nothing is pushed: it fails safe, and such a
-# sync has to be merged by hand.
+# Every run that finds new upstream commits ends in a PR, and the run is red
+# whenever that PR needs a human:
+#  - clean merge, tests pass: a normal PR, green run.
+#  - clean merge, install/test/build fail (upstream added a test the fork's
+#    additions do not satisfy, say): the same branch is pushed and a DRAFT PR is
+#    opened titled "[tests failing]", and the run fails. Fix it on the branch.
+#  - conflicting merge: aborted; a draft PR with a CONFLICTS.md note (no
+#    conflict markers) lists the files, and the run fails.
+# A sync PR that is still open makes later runs do nothing but print a warning
+# annotation naming it, so there is never more than one.
+#
+# A push made with GITHUB_TOKEN is rejected when it changes anything under
+# .github/workflows (the token has no "workflows" permission). The merge script
+# therefore keeps the fork's .github/workflows and lists upstream's changes to
+# them in the PR body; nothing else about the merge changes.
 #
 # Repo setting needed once: Settings > Actions > General > "Allow GitHub
 # Actions to create and approve pull requests".
@@ -47,6 +56,7 @@ jobs:
       date: ${{ steps.plan.outputs.date }}
       conflict: ${{ steps.merge.outputs.conflict }}
       tree: ${{ steps.merge.outputs.tree }}
+      tests: ${{ steps.verdict.outputs.tests }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -73,10 +83,11 @@ jobs:
             echo "Already up to date with upstream." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          n=$(gh pr list --state open --json headRefName --jq '[.[] | select(.headRefName | startswith("sync/upstream-"))] | length')
-          if [ "$n" != "0" ]; then
+          open=$(gh pr list --state open --json number,createdAt,headRefName --jq '.[] | select(.headRefName | startswith("sync/upstream-")) | "#\(.number) (opened \(.createdAt))"' | tr '\n' ' ')
+          if [ -n "$open" ]; then
             echo "action=none" >> "$GITHUB_OUTPUT"
-            echo "A sync PR is already open; not opening another." >> "$GITHUB_STEP_SUMMARY"
+            echo "A sync PR is already open: $open. Not opening another; merge or close it." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Upstream has new commits but sync PR $open is still open"
           else
             echo "action=merge" >> "$GITHUB_OUTPUT"
           fi
@@ -86,15 +97,33 @@ jobs:
         run: |
           cp script/fry-sync-merge.sh script/fry-keep-identity.mjs "$RUNNER_TEMP/"
           bash "$RUNNER_TEMP/fry-sync-merge.sh" "${{ steps.plan.outputs.usha }}" "${{ steps.plan.outputs.date }}" "${{ steps.plan.outputs.msha }}"
+      # The three steps below must not stop the job: a failing merge still goes
+      # to publish, which opens it as a draft PR. The Verdict step records it.
       - name: Install dependencies
+        id: install
         if: steps.merge.outputs.conflict == 'false'
+        continue-on-error: true
         run: npm ci
       - name: Test
-        if: steps.merge.outputs.conflict == 'false'
+        id: test
+        if: steps.merge.outputs.conflict == 'false' && steps.install.outcome == 'success'
+        continue-on-error: true
         run: npm test
       - name: Build
-        if: steps.merge.outputs.conflict == 'false'
+        id: build
+        if: steps.merge.outputs.conflict == 'false' && steps.install.outcome == 'success'
+        continue-on-error: true
         run: npm run build
+      - name: Verdict
+        id: verdict
+        if: steps.merge.outputs.conflict == 'false'
+        run: |
+          if [ "${{ steps.install.outcome }}" = success ] && [ "${{ steps.test.outcome }}" = success ] && [ "${{ steps.build.outcome }}" = success ]; then
+            echo "tests=pass" >> "$GITHUB_OUTPUT"
+          else
+            echo "tests=fail" >> "$GITHUB_OUTPUT"
+            echo "::error::The merged tree failed (install: ${{ steps.install.outcome }}, test: ${{ steps.test.outcome }}, build: ${{ steps.build.outcome }}). Publish opens a draft PR."
+          fi
 
   publish:
     name: Push branch and open the PR
@@ -131,15 +160,41 @@ jobs:
         if: steps.merge.outputs.conflict == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          TESTS: ${{ needs.test.outputs.tests }}
+          USHA: ${{ needs.test.outputs.usha }}
         run: |
           branch="sync/upstream-${{ needs.test.outputs.date }}"
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
             push "https://github.com/${{ github.repository }}.git" "$branch"
-          gh pr create --base main --head "$branch" \
-            --title "Sync upstream esphome/esp-web-tools (${{ needs.test.outputs.usha }})" \
-            --body "Clean merge of upstream main. npm ci, npm test and npm run build passed in the test job (PRs opened with GITHUB_TOKEN do not trigger the other workflows)."
+          args=(--base main --head "$branch")
+          if [ "$TESTS" = pass ]; then
+            args+=(--title "Sync upstream esphome/esp-web-tools ($USHA)")
+            status="npm ci, npm test and npm run build passed in the test job."
+          else
+            args+=(--draft --title "[tests failing] Sync upstream esphome/esp-web-tools ($USHA)")
+            status="npm ci, npm test or npm run build FAILED on this merge in the test job (its Verdict step; the failing step is in that log). Fix it on this branch, then mark the PR ready."
+          fi
+          {
+            echo "Merge of upstream esphome/esp-web-tools main ($USHA) into main. $status"
+            echo
+            echo "Pushes and PRs made with GITHUB_TOKEN do not trigger other workflows: close and reopen this PR once to run Fry CI before merging."
+            if [ -s "$RUNNER_TEMP/workflow-changes.txt" ]; then
+              echo
+              echo "Upstream also changed these workflow files. They are not part of this PR (the sync token cannot push workflow files, and the fork keeps its own guarded copies); apply by hand if wanted:"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/workflow-changes.txt"
+              echo '```'
+            fi
+          } > "$RUNNER_TEMP/pr-body.md"
+          gh pr create "${args[@]}" --body-file "$RUNNER_TEMP/pr-body.md"
+      - name: Fail the run when the PR needs a human
+        if: steps.merge.outputs.conflict == 'false' && needs.test.outputs.tests != 'pass'
+        run: |
+          echo "The upstream merge is clean but install, test or build failed: a draft PR was opened." >&2
+          exit 1
       - name: Open a draft PR describing the conflicts
         if: steps.merge.outputs.conflict == 'true'
         env:
