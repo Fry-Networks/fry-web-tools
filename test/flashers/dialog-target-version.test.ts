@@ -379,6 +379,29 @@ describe("a chip the manifest has no build for gets no Install, Update or Erase 
     },
   );
 
+  it.each([
+    ["RP2040", MANIFEST, "0.4.35"],
+    ["ESP32", HOLD_MANIFEST, "0.4.35"],
+    ["ESP32-S3", HOLD_MANIFEST, "0.4.33"],
+  ])(
+    "a %s on a version newer than the page's gets only the no-firmware line, not 'This page installs ...' (the page installs nothing for it)",
+    async (chipFamily, manifest, version) => {
+      const d = await open(
+        { firmware: "Fry Firmware", version, chipFamily },
+        manifest,
+      );
+      expect(d.el._isTargetBelowDevice).toBe(false);
+      expect(d.el._isNewerThanPage).toBe(false);
+      expect(d.el._isDowngrade).toBe(false);
+      const t = d.dashboard();
+      expect(t).toContain(`This button has no firmware for ${chipFamily}`);
+      expect(t).not.toContain("This page installs");
+      expect(t).not.toContain("This page holds");
+      expect(t).not.toContain("which is newer");
+      expect(t).not.toMatch(/\bUpdate\b|\bInstall\b|Downgrade/);
+    },
+  );
+
   it("a Pico on the plain button (no RP2040 build)", async () => {
     const d = await open(
       { firmware: "Fry Firmware", version: "0.4.33", chipFamily: "RP2040" },

@@ -1506,11 +1506,13 @@ export class EwtInstallDialog extends LitElement {
   /**
    * The board runs Fry firmware that is NEWER than what this manifest would
    * install on it. That is a downgrade, whatever the chip: the page may simply
-   * lag behind the release the board already runs.
+   * lag behind the release the board already runs. A chip the manifest has no
+   * build for is not a downgrade (nothing would be installed; _hasNoBuild says so).
    */
   private get _isTargetBelowDevice() {
     return (
       this._isSameFirmware &&
+      !this._hasNoBuild &&
       isTargetBelowDevice(
         this._manifest,
         this._info!.chipFamily,
@@ -1536,7 +1538,7 @@ export class EwtInstallDialog extends LitElement {
 
   /** Improv named the chip and this manifest has no build for it: flashing would only end in "not supported". */
   private get _hasNoBuild() {
-    return !!this._info && !hasBuildFor(this._manifest, this._info.chipFamily);
+    return !hasBuildFor(this._manifest, this._info?.chipFamily);
   }
 
   private async _closeClientWithoutEvents(client: ImprovSerial) {

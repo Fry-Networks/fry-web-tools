@@ -74,6 +74,26 @@ describe("the chooser's entries", () => {
     ]);
   });
 
+  it("after an erase (nothing is stored any more) 'keep' is not an entry: only the manifest's presets, in its order (C12 F6)", () => {
+    expect(choicesForChip("ESP32", MANIFEST, true)).toEqual([
+      "none",
+      "oled",
+      "cyd",
+    ]);
+    expect(choicesForChip("ESP32-S3", MANIFEST, true)).toEqual([
+      "none",
+      "oled",
+      "s3tft",
+      "s3cap",
+    ]);
+    expect(choicesForChip("ESP32", MANIFEST, false)).toEqual(
+      choicesForChip("ESP32", MANIFEST),
+    );
+    // still no chooser at all for a chip without presets, erased or not
+    expect(choicesForChip("ESP32-C3", MANIFEST, true)).toEqual([]);
+    expect(choicesForChip("ESP32", { ESP32: [] }, true)).toEqual([]);
+  });
+
   it("a chip without a manifest entry still has no chooser at all (no lone 'keep')", () => {
     for (const chip of ["ESP32-C3", "RP2040", "BK7231N", undefined]) {
       expect(choicesForChip(chip, MANIFEST)).toEqual([]);
