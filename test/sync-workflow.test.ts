@@ -130,8 +130,11 @@ beforeAll(() => {
       "#!/usr/bin/env bash",
       'if [ -z "${GH_REPO:-}" ]; then echo "gh: GH_REPO unset, would resolve the upstream remote" >&2; exit 3; fi',
       'echo "$GH_REPO | $*" >> "$STUB_LOG"',
+      // like gh, apply the --jq filter (raw output) to the JSON a real `gh pr list --json` would return
+      'jqf=""; prev=""; for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done',
       'case "${STUB_GH:-empty}" in',
       "  empty) exit 0 ;;",
+      '  json) printf \'%s\' "$STUB_GH_JSON" | jq -r "$jqf"; exit $? ;;',
       '  open) echo "#7 (opened 2026-12-01T00:00:00Z)"; exit 0 ;;',
       '  fail) echo "HTTP 502" >&2; exit 1 ;;',
       "esac",
@@ -262,7 +265,51 @@ describe("upstream-sync.yml", () => {
       const r = runStep(plan(), { STUB_GH: "empty" });
       expect(r.status, r.stderr).toBe(0);
       expect(r.out).toContain("action=merge");
-      expect(r.log).toContain(`${REPO} | pr list --state open --limit 100`);
+      expect(r.log).toContain(
+        `${REPO} | pr list --state open --base main --limit 100`,
+      );
+    });
+
+    /** One entry of `gh pr list --json number,createdAt,headRefName,baseRefName`. */
+    const pr = (n: number, head: string, base: string): object => ({
+      number: n,
+      createdAt: "2026-12-01T00:00:00Z",
+      headRefName: head,
+      baseRefName: base,
+    });
+    const lookup = (prs: object[]) =>
+      runStep(plan(), { STUB_GH: "json", STUB_GH_JSON: JSON.stringify(prs) });
+
+    it("asks gh for open PRs into main only, and filters on head prefix and base itself", () => {
+      const r = lookup([]);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.log).toContain(
+        `${REPO} | pr list --state open --base main --limit 100`,
+      );
+      expect(r.log).toContain(
+        "--json number,createdAt,headRefName,baseRefName",
+      );
+    });
+
+    it("counts a sync branch whose base is main, and reports every one of them", () => {
+      const r = lookup([
+        pr(7, "sync/upstream-20261201-1", "main"),
+        pr(9, "sync/upstream-20261208-2-conflict", "main"),
+      ]);
+      expect(r.status).toBe(1);
+      expect(r.out).not.toContain("action=merge");
+      expect(r.stdout).toContain("#7");
+      expect(r.stdout).toContain("#9");
+    });
+
+    it("does not count a sync-named PR into another base, or a main PR on another branch name", () => {
+      const r = lookup([
+        pr(3, "sync/upstream-20261201-1", "release/1.x"),
+        pr(4, "feature/sync/upstream-x", "main"),
+        pr(5, "dependabot/npm_and_yarn/vitest-5", "main"),
+      ]);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.out).toContain("action=merge");
     });
 
     it("an open sync PR makes the run red and opens nothing new", () => {
@@ -328,5 +375,62 @@ describe("upstream-sync.yml", () => {
     expect(step("Push branch and open the PR").run).toContain(
       "workflow-changes.txt",
     );
+  });
+
+  describe("merge, don't squash", () => {
+    const RULE = /merge commit, not squash or rebase/;
+
+    it("the normal sync PR body says to merge with a merge commit", () => {
+      const run = step("Push branch and open the PR").run;
+      expect(run).toMatch(RULE);
+      // it is part of the body file, not an unrelated echo
+      expect(
+        /\{[\s\S]*Merge this PR with a merge commit[\s\S]*\} > "\$RUNNER_TEMP\/pr-body\.md"/.test(
+          run,
+        ),
+      ).toBe(true);
+    });
+
+    it("the conflict PR note says the same, and that a delete/modify file can be listed", () => {
+      const dir = path.join(work, "conflict-fixture-squash");
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, "conflicts.txt"), "package-lock.json\n");
+      writeFileSync(path.join(dir, "workflow-changes.txt"), "");
+      runStep(step("Open a draft PR describing the conflicts"), {
+        RUNNER_TEMP: dir,
+      });
+      const body = readFileSync(
+        path.join(work, `run-${counter - 1}`, "CONFLICTS.md"),
+        "utf8",
+      );
+      expect(body).toMatch(/merge commit \(not squash or rebase\)/);
+      expect(body).toContain("deleted and this fork modified (or the reverse)");
+    });
+
+    it("the workflow header and the README carry the rule too", () => {
+      expect(text).toMatch(
+        /Merge a sync PR with a merge commit, never squash or rebase/,
+      );
+      const readme = readFileSync(
+        path.resolve(__dirname, "../README.md"),
+        "utf8",
+      );
+      expect(readme).toMatch(
+        /Merge sync PRs with a merge commit, not squash or rebase/,
+      );
+    });
+  });
+
+  it("neither the header nor the README claims that every run ends in a PR", () => {
+    const readme = readFileSync(
+      path.resolve(__dirname, "../README.md"),
+      "utf8",
+    );
+    for (const doc of [text, readme]) {
+      expect(doc).not.toMatch(
+        /Every (run|sync) that finds new upstream commits ends in a PR/,
+      );
+      expect(doc).toMatch(/no open sync PR ends in a PR/);
+    }
   });
 });

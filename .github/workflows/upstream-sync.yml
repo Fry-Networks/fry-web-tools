@@ -9,8 +9,9 @@
 # trigger other workflows, so the test job is the gate. Issues are disabled on
 # forks, which is why a PR is used.
 #
-# Every run that finds new upstream commits ends in a PR, and the run is red
-# whenever that PR needs a human:
+# A run that finds new upstream commits and no open sync PR ends in a PR (a
+# failure before the PR exists, such as a rejected push, is a red run and
+# opens nothing), and the run is red whenever that PR needs a human:
 #  - clean merge, tests pass: a normal PR, green run.
 #  - clean merge, install/test/build fail (upstream added a test the fork's
 #    additions do not satisfy, say): the same branch is pushed and a DRAFT PR is
@@ -19,7 +20,15 @@
 #    conflict markers) lists the files, and the run fails.
 # A sync PR that is still open (and upstream still ahead) makes the run RED and
 # opens nothing new, so there is never more than one and a forgotten PR does not
-# turn into a green weekly run. If the lookup itself fails the run fails too.
+# turn into a green weekly run. If the lookup itself fails the run fails too. A
+# sync PR is one whose head branch starts with sync/upstream- AND whose base is
+# main; PRs with another base or another branch name are not counted.
+#
+# Merge a sync PR with a merge commit, never squash or rebase: the merge
+# commit is what records upstream's commits as ancestors of main. A squash
+# leaves them out, so the next run sees the same upstream commits as new and
+# conflicts with the changes already on main. The PR body says so as well. (The
+# repository's merge-method settings are not changed by this workflow.)
 #
 # Every `gh` call is pinned to this repository with GH_REPO below: the `upstream`
 # remote the merge adds would otherwise be what `gh` resolves, and the PR lookup
@@ -97,7 +106,7 @@ jobs:
             echo "Already up to date with upstream." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          open=$(gh pr list --state open --limit 100 --json number,createdAt,headRefName --jq '.[] | select(.headRefName | startswith("sync/upstream-")) | "#\(.number) (opened \(.createdAt))"' | tr '\n' ' ')
+          open=$(gh pr list --state open --base main --limit 100 --json number,createdAt,headRefName,baseRefName --jq '.[] | select((.headRefName | startswith("sync/upstream-")) and .baseRefName == "main") | "#\(.number) (opened \(.createdAt))"' | tr '\n' ' ')
           if [ -n "$open" ]; then
             echo "action=none" >> "$GITHUB_OUTPUT"
             echo "A sync PR is already open: $open. Not opening another; merge or close it." >> "$GITHUB_STEP_SUMMARY"
@@ -196,6 +205,8 @@ jobs:
             echo "Merge of upstream esphome/esp-web-tools main ($USHA) into main. $status"
             echo
             echo "Pushes and PRs made with GITHUB_TOKEN do not trigger other workflows: close and reopen this PR once to run Fry CI before merging."
+            echo
+            echo "Merge this PR with a merge commit, not squash or rebase: the merge commit records the upstream commits as ancestors of main, and a squash makes the next sync see them as new and conflict with what is already on main."
             if [ -s "$RUNNER_TEMP/workflow-changes.txt" ]; then
               echo
               echo "Upstream also changed these workflow files. They are not part of this PR (the sync token cannot push workflow files, and the fork keeps its own guarded copies); apply by hand if wanted:"
@@ -225,7 +236,9 @@ jobs:
             echo
             sed 's/^/- /' "$RUNNER_TEMP/conflicts.txt"
             echo
-            echo "Resolve locally: git fetch upstream && git merge upstream/main, fix the files above, run npm ci && npm test && npm run build."
+            echo "A file listed here can also be one that upstream deleted and this fork modified (or the reverse): decide which side wins."
+            echo
+            echo "Resolve locally: git fetch upstream && git merge upstream/main, fix the files above, run npm ci && npm test && npm run build. Land the result as a merge commit (not squash or rebase), or the next sync will see the same upstream commits as new."
             if [ -s "$RUNNER_TEMP/workflow-changes.txt" ]; then
               echo
               echo "Upstream also changed these workflow files since the last common commit. They are not part of any sync PR (the sync token cannot push workflow files, and the fork keeps its own guarded copies); review them by hand:"
