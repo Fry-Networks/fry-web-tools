@@ -41,10 +41,11 @@ import {
 import { flash } from "./flash";
 import { BootselChooser } from "./flashers/bootsel-chooser";
 import {
-  DisplayPreset,
-  PRESET_LABELS,
-  defaultPreset,
-  applyDisplayPreset,
+  ScreenChoice,
+  applyScreenChoice,
+  choiceLabel,
+  choicesForChip,
+  defaultChoice,
   presetsForChip,
 } from "./flashers/display-preset";
 import { ScreenWakeLock } from "./util/wake-lock";
@@ -120,7 +121,7 @@ export class EwtInstallDialog extends LitElement {
 
   // Fry fork: screen preset chooser shown after an ESP32/ESP32-S3 install.
   @state() private _screenChip?: string;
-  @state() private _screenChoice: DisplayPreset = "none";
+  @state() private _screenChoice: ScreenChoice = defaultChoice();
   @state() private _screenBusy = false;
   @state() private _screenMsg?: string;
 
@@ -1174,10 +1175,7 @@ export class EwtInstallDialog extends LitElement {
                   .length
               ) {
                 this._screenChip = state.chipFamily;
-                this._screenChoice = defaultPreset(
-                  state.chipFamily,
-                  this._manifest.screen_presets,
-                );
+                this._screenChoice = defaultChoice();
                 this._screenMsg = undefined;
                 this._state = "SCREEN";
                 return;
@@ -1256,7 +1254,7 @@ export class EwtInstallDialog extends LitElement {
   }
 
   _renderScreen(): [string | undefined, TemplateResult] {
-    const presets = presetsForChip(
+    const choices = choicesForChip(
       this._screenChip,
       this._manifest.screen_presets,
     );
@@ -1271,10 +1269,12 @@ export class EwtInstallDialog extends LitElement {
       try {
         // the serial locks are released inside applyDisplayPreset, before
         // finish() lets Improv take the streams
-        const res = await applyDisplayPreset(this.port, this._screenChoice);
+        const res = await applyScreenChoice(this.port, this._screenChoice);
         if (res.ok) {
-          this._screenMsg = "Saved. The board is restarting...";
-          await sleep(1500);
+          if (res.sent) {
+            this._screenMsg = "Saved. The board is restarting...";
+            await sleep(1500);
+          }
           this._screenBusy = false;
           await finish();
           return;
@@ -1291,8 +1291,11 @@ export class EwtInstallDialog extends LitElement {
       "Select your screen",
       html`
         <div slot="content">
-          Which screen does this board have?
-          ${presets.map(
+          Which screen does this board have? The first option sends nothing: a
+          board keeps the screen it already has stored (a new board has none,
+          and then only looks for an I2C OLED on its default pins). Any other
+          pick replaces the stored one.
+          ${choices.map(
             (p) => html`
               <label style="display: block; margin: 8px 0">
                 <input
@@ -1302,7 +1305,7 @@ export class EwtInstallDialog extends LitElement {
                   ?disabled=${this._screenBusy}
                   @change=${() => (this._screenChoice = p)}
                 />
-                ${PRESET_LABELS[p]}
+                ${choiceLabel(p)}
               </label>
             `,
           )}

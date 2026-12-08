@@ -1,6 +1,8 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // src/**/ files are outside tsconfig's include ("src/*"), so Lit's @property/@state decorators are not lowered for them by default
+  oxc: { decorator: { legacy: true } },
   test: {
     environment: "happy-dom",
     include: ["test/**/*.test.ts"],

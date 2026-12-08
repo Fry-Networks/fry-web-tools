@@ -21,14 +21,14 @@ export const presetsForChip = (
     : [];
 };
 
-/** First entry of the manifest's list for the chip ("none" when there is no list). */
+/** First entry of the manifest's list for the chip ("none" when there is no list). Not the chooser's default any more: see defaultChoice. */
 export const defaultPreset = (
   chipFamily: string | undefined,
   fromManifest?: Record<string, string[]>,
 ): DisplayPreset => presetsForChip(chipFamily, fromManifest)[0] ?? "none";
 
 export const PRESET_LABELS: Record<DisplayPreset, string> = {
-  none: "No screen / auto-detect",
+  none: "No screen (OLED auto-detect only)",
   oled: "OLED",
   cyd: 'CYD 2.8" touch',
   s3tft: "ESP32-S3 TFT",
@@ -37,6 +37,32 @@ export const PRESET_LABELS: Record<DisplayPreset, string> = {
 
 export const buildDisplayCommand = (name: DisplayPreset): Uint8Array =>
   new TextEncoder().encode(`FRY+DISPLAY=${name}\r\n`);
+
+// ---- what the chooser offers -------------------------------------------------------------------------------------------------
+// A board that already runs Fry firmware may have a stored screen (the firmware keeps it in NVS, which an install without Erase
+// never touches), and any FRY+DISPLAY=<name> REPLACES it: "none" stores "no screen, I2C OLED probe only", which switches a CYD or
+// an ESP32-S3 TFT off. So the chooser starts on an entry that sends nothing, and only an explicit pick writes to the board.
+
+/** Chooser entry that sends nothing: the board keeps whatever screen setting it has stored (a new board has none). */
+export const KEEP_CURRENT = "keep" as const;
+export type ScreenChoice = DisplayPreset | typeof KEEP_CURRENT;
+
+export const KEEP_LABEL = "Keep current screen setting";
+
+/** The chooser's entries for the chip: "keep" first, then the manifest's presets. Empty = no chooser (no manifest entry). */
+export const choicesForChip = (
+  chipFamily: string | undefined,
+  fromManifest?: Record<string, string[]>,
+): ScreenChoice[] => {
+  const presets = presetsForChip(chipFamily, fromManifest);
+  return presets.length ? [KEEP_CURRENT, ...presets] : [];
+};
+
+/** What the chooser starts on, whatever order the manifest lists the presets in: keep. */
+export const defaultChoice = (): ScreenChoice => KEEP_CURRENT;
+
+export const choiceLabel = (choice: ScreenChoice): string =>
+  choice === KEEP_CURRENT ? KEEP_LABEL : PRESET_LABELS[choice];
 
 export interface LineIO {
   write(data: Uint8Array): Promise<void>;
@@ -96,6 +122,27 @@ export const applyDisplayPreset = async (
   } finally {
     await io.close();
   }
+};
+
+export type ChoiceResult =
+  | { ok: true; name: DisplayPreset; sent: true }
+  | { ok: true; name: typeof KEEP_CURRENT; sent: false }
+  | Extract<PresetResult, { ok: false }>;
+
+/**
+ * Apply the chooser's pick. "keep" returns at once and does not touch the port (no FRY+DISPLAY line, no stream locks, no restart
+ * of the board); any other pick sends exactly FRY+DISPLAY=<name> through applyDisplayPreset.
+ */
+export const applyScreenChoice = async (
+  port: SerialPort,
+  choice: ScreenChoice,
+  opts: { timeoutMs?: number } = {},
+): Promise<ChoiceResult> => {
+  if (choice === KEEP_CURRENT) {
+    return { ok: true, name: KEEP_CURRENT, sent: false };
+  }
+  const res = await applyDisplayPreset(port, choice, opts);
+  return res.ok ? { ok: true, name: res.name, sent: true } : res;
 };
 
 /** LineIO over a WebSerial port that is already open. Releases its locks in close(). */
