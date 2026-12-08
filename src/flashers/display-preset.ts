@@ -49,13 +49,18 @@ export type ScreenChoice = DisplayPreset | typeof KEEP_CURRENT;
 
 export const KEEP_LABEL = "Keep current screen setting";
 
-/** The chooser's entries for the chip: "keep" first, then the manifest's presets. Empty = no chooser (no manifest entry). */
+/**
+ * The chooser's entries for the chip: "keep" first, then the manifest's presets. Empty = no chooser (no manifest entry).
+ * After an install that ERASED the board there is nothing stored to keep, so "keep" is not offered then: only the real choices.
+ */
 export const choicesForChip = (
   chipFamily: string | undefined,
   fromManifest?: Record<string, string[]>,
+  erased = false,
 ): ScreenChoice[] => {
   const presets = presetsForChip(chipFamily, fromManifest);
-  return presets.length ? [KEEP_CURRENT, ...presets] : [];
+  if (!presets.length) return [];
+  return erased ? presets : [KEEP_CURRENT, ...presets];
 };
 
 /** What the chooser starts on, whatever order the manifest lists the presets in: keep. */

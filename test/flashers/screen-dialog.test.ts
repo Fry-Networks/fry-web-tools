@@ -201,3 +201,74 @@ describe("the screen step of the install dialog", () => {
     },
   );
 });
+
+// C12-F6: after an install that ERASED the board (the "Erase device" tick, or Erase User Data) the stored screen is gone, so a
+// first option called "Keep current screen setting" would keep nothing: the chooser then offers only the real choices.
+describe("the screen step after an install that erased the board", () => {
+  const openErased = async (chip: string) => {
+    const d = await open(chip);
+    d.el._installErase = true;
+    return d;
+  };
+  const applyDisabled = (d: Awaited<ReturnType<typeof open>>) =>
+    button(d.host, "Apply").hasAttribute("disabled");
+
+  it("does not offer 'Keep current screen setting': only the manifest's presets, none of them selected", async () => {
+    const d = await openErased("ESP32");
+    expect(d.draw()).toBe("Select your screen");
+    expect(radios(d.host).map(labelOf)).toEqual([
+      "No screen (OLED auto-detect only)",
+      "OLED",
+      'CYD 2.8" touch',
+    ]);
+    expect(radios(d.host).some((r) => r.checked)).toBe(false);
+    expect(d.host.textContent).not.toContain("Keep current");
+    expect(d.host.textContent).not.toContain("The first option sends nothing");
+    expect(d.host.textContent).toContain(
+      "The board was erased, so it has no stored screen.",
+    );
+  });
+
+  it("lists the ESP32-S3 choices without 'keep' too", async () => {
+    const d = await openErased("ESP32-S3");
+    d.draw();
+    expect(radios(d.host).map(labelOf)).toEqual([
+      "No screen (OLED auto-detect only)",
+      "OLED",
+      "ESP32-S3 TFT",
+      "ESP32-S3 capacitive touch",
+    ]);
+  });
+
+  it("Apply stays disabled until a real pick is made, and Skip sends nothing", async () => {
+    const d = await openErased("ESP32");
+    d.draw();
+    expect(applyDisabled(d)).toBe(true);
+    button(d.host, "Skip").click();
+    await vi.waitFor(() => expect(d.initialize).toHaveBeenCalledTimes(1));
+    expect(d.writes).toEqual([]);
+    expect(d.el._state).toBe("DASHBOARD");
+  });
+
+  it("a pick enables Apply, and Apply sends exactly that one FRY+DISPLAY line", async () => {
+    const d = await openErased("ESP32");
+    d.draw();
+    const radio = radios(d.host).find((r) => labelOf(r) === 'CYD 2.8" touch')!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event("change"));
+    d.draw();
+    expect(applyDisabled(d)).toBe(false);
+    button(d.host, "Apply").click();
+    await vi.waitFor(() => expect(d.initialize).toHaveBeenCalledTimes(1), {
+      timeout: 5000,
+    });
+    expect(d.writes).toEqual(["FRY+DISPLAY=cyd\r\n"]);
+  });
+
+  it("an install that did not erase keeps the first option, and Apply is enabled on it", async () => {
+    const d = await open("ESP32");
+    d.draw();
+    expect(radios(d.host).map(labelOf)[0]).toBe("Keep current screen setting");
+    expect(applyDisabled(d)).toBe(false);
+  });
+});

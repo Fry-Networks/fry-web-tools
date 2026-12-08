@@ -68,6 +68,12 @@ export interface Manifest {
   new_install_improv_wait_time?: number;
   /** Fry fork: per chip family, the screen presets the chooser offers. The chooser appears only for chips with an entry. */
   screen_presets?: Record<string, string[]>;
+  /**
+   * Fry fork: this manifest installs an OLDER release than a board may run, on purpose (a dedicated "previous release" button).
+   * The install dialog then offers "Downgrade to <version>" to a board on a newer version. Without it (the default) a board
+   * newer than the version the manifest installs is offered nothing.
+   */
+  allow_downgrade?: boolean;
   builds: Build[];
 }
 

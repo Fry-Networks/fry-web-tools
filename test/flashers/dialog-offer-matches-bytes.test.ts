@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { FakeBoard, FakePort, sha256 } from "../fakes/fake-esp-board";
+import { FakeBoard, FakeChip, FakePort, sha256 } from "../fakes/fake-esp-board";
 
 // The REAL install dialog (src/install-dialog.ts) + the REAL esptool-js against a fake serial port and a fake board: what the
 // confirm text offers must agree with the bytes the board actually receives.
@@ -60,10 +60,11 @@ const MANIFESTS: Record<string, any> = {
       esp("BK7231N", "boards/fry-bk7231n.rbl"),
     ],
   },
-  // the dedicated button: the previous release only
+  // the dedicated button: the previous release only, and it says on purpose that it may install an older release than a board runs
   "manifest-hold.json": {
     name: FRY,
     version: "0.3.3",
+    allow_downgrade: true,
     new_install_prompt_erase: true,
     builds: [esp("ESP8266", "fw/hold/firmware-esp8266.bin", "0.3.3")],
   },
@@ -306,7 +307,7 @@ describe("a board that does not answer Improv: the offer agrees with the bytes w
 describe("a board that does answer Improv, on the same manifests", () => {
   const withImprov = async (
     manifest: string,
-    chip: "ESP8266" | "ESP32",
+    chip: FakeChip,
     version: string,
   ) => {
     const board = new FakeBoard({
@@ -359,6 +360,92 @@ describe("a board that does answer Improv, on the same manifests", () => {
       );
       expect(its.join("|")).not.toMatch(/\bUpdate\b|\bInstall\b/);
       expect(its.join("|")).toContain("This page holds ESP8266 at 0.3.3");
+    },
+    30000,
+  );
+
+  // C12-F1: the page serves 0.4.34 and a board already runs 0.4.35 (the flasher moves only after the OTA canary): nothing is offered
+  it.each(["ESP32", "ESP32-C3", "ESP32-S3"] as FakeChip[])(
+    "a %s on 0.4.35 against the 0.4.34 plain and all-boards buttons is offered nothing, and nothing is written",
+    async (chip) => {
+      for (const manifest of ["manifest.json", "manifest-fry.json"]) {
+        const { board, items: its } = await withImprov(
+          manifest,
+          chip,
+          "0.4.35",
+        );
+        const all = its.join("|");
+        expect(all).not.toMatch(/\bUpdate\b|\bInstall\b|Downgrade/);
+        expect(all).not.toContain("Erase User Data");
+        expect(all).toContain("This page installs 0.4.34");
+        expect(all).toContain(
+          "Your board runs 0.4.35, which is newer, so nothing is offered.",
+        );
+        expect(board.flashed).toBe(false);
+        expect(board.flashWrites).toEqual([]);
+        document
+          .querySelectorAll("ewt-install-dialog")
+          .forEach((e) => e.remove());
+      }
+    },
+    60000,
+  );
+
+  // C12-F2: the dedicated previous-release button is the way back, and says so
+  it("the dedicated 0.3.3 button offers 'Downgrade to 0.3.3' to an ESP8266 on 0.4.34, never 'Update', and writes the 0.3.3 image", async () => {
+    const { board, items: its } = await withImprov(
+      "manifest-hold.json",
+      "ESP8266",
+      "0.4.34",
+    );
+    const all = its.join("|");
+    expect(all).toContain("Downgrade to 0.3.3");
+    expect(all).toContain("0.3.3 is OLDER than the 0.4.34 your board runs.");
+    expect(all).not.toMatch(/\bUpdate\b|\bInstall\b/);
+    const item = [...(root()?.querySelectorAll("ew-list-item") ?? [])].find(
+      (n) => flat(n.textContent).startsWith("Downgrade to 0.3.3"),
+    ) as HTMLElement;
+    item.click();
+    await waitFor(
+      () => heading() === "Confirm Installation",
+      "the confirm page",
+      5000,
+    );
+    const offer = text();
+    expect(offer).toContain("Your device is running Fry Firmware 0.4.34.");
+    expect(offer).toContain("Do you want to downgrade to Fry Firmware 0.3.3?");
+    expect(offer).toContain("0.3.3 is OLDER than the 0.4.34 your board runs.");
+    expect(offer).not.toMatch(/update to|install Fry/i);
+    expect(buttons()).toContain("Downgrade");
+    click("ew-text-button", "Downgrade");
+    await waitFor(() => board.flashed, "the flash", 40000);
+    // the bytes agree with the words: exactly the held 0.3.3 image
+    expect(board.flashWrites).toEqual([
+      {
+        offset: 0,
+        length: 6000,
+        sha256: sha256(FILES["fw/hold/firmware-esp8266.bin"]),
+      },
+    ]);
+    expect(reported(board.flashMem.subarray(0, 6000))).toEqual({
+      version: "0.3.3",
+      chip: "ESP8266",
+    });
+  }, 60000);
+
+  // C12-F3: Improv named the chip, the manifest has no build for it
+  it.each([
+    ["manifest-hold.json", "ESP32"],
+    ["manifest-hold.json", "ESP32-S3"],
+  ] as [string, FakeChip][])(
+    "on %s a %s that answered Improv is offered no Install or Update, and the page says which button to use",
+    async (manifest, chip) => {
+      const { board, items: its } = await withImprov(manifest, chip, "0.4.33");
+      const all = its.join("|");
+      expect(all).toContain(`This button has no firmware for ${chip}`);
+      expect(all).toContain("Try another Connect & Flash button on this page.");
+      expect(all).not.toMatch(/\bUpdate\b|\bInstall\b|Downgrade/);
+      expect(board.flashed).toBe(false);
     },
     30000,
   );

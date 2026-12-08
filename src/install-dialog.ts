@@ -2,7 +2,10 @@ import { LitElement, html, PropertyValues, css, TemplateResult } from "lit";
 import { state } from "lit/decorators.js";
 import { formatFirmwareTitle } from "./util/format-firmware-title";
 import {
-  isHeldBelowDevice,
+  allowsDowngrade,
+  hasBuildFor,
+  isHeldBuild,
+  isTargetBelowDevice,
   targetVersion,
   versionLabel,
 } from "./util/target-version";
@@ -46,6 +49,7 @@ import {
 import { flash } from "./flash";
 import { BootselChooser } from "./flashers/bootsel-chooser";
 import {
+  KEEP_CURRENT,
   ScreenChoice,
   applyScreenChoice,
   choiceLabel,
@@ -89,6 +93,12 @@ const signalStrength = (
   if (rssi >= -70) return { icon: networkWifi2Bar, class: "signal-fair" };
   return { icon: networkWifi1Bar, class: "signal-weak" };
 };
+
+// The chooser's lead-in. After an install that erased the board nothing is stored, so "keep" is not offered.
+const SCREEN_INTRO_KEEP =
+  "Which screen does this board have? The first option sends nothing: a board keeps the screen it already has stored (a new board has none, and then only looks for an I2C OLED on its default pins). Any other pick replaces the stored one.";
+const SCREEN_INTRO_ERASED =
+  "The board was erased, so it has no stored screen. Which screen does this board have? Pick one, or Skip: a board with none stored only looks for an I2C OLED on its default pins.";
 
 export class EwtInstallDialog extends LitElement {
   public port!: SerialPort;
@@ -263,12 +273,16 @@ export class EwtInstallDialog extends LitElement {
             </div>
           </ew-list-item>
           ${
-            this._isHeldBelowDevice
+            this._isNewerThanPage
               ? html`
                   <ew-list-item>
                     <div slot="headline">
-                      This page holds ${this._info!.chipFamily} at
-                      ${this._targetVersion}
+                      ${
+                        this._isHeldChip
+                          ? html`This page holds ${this._info!.chipFamily} at
+                            ${this._targetVersion}`
+                          : html`This page installs ${this._targetVersion}`
+                      }
                     </div>
                     <div slot="supporting-text">
                       Your board runs ${this._info!.version}, which is newer, so
@@ -279,7 +293,21 @@ export class EwtInstallDialog extends LitElement {
               : ""
           }
           ${
-            !this._isSameVersion && !this._isHeldBelowDevice
+            this._hasNoBuild
+              ? html`
+                  <ew-list-item>
+                    <div slot="headline">
+                      This button has no firmware for ${this._info!.chipFamily}
+                    </div>
+                    <div slot="supporting-text">
+                      Try another Connect &amp; Flash button on this page.
+                    </div>
+                  </ew-list-item>
+                `
+              : ""
+          }
+          ${
+            !this._isSameVersion && !this._isNewerThanPage && !this._hasNoBuild
               ? html`
                   <ew-list-item
                     type="button"
@@ -295,8 +323,22 @@ export class EwtInstallDialog extends LitElement {
                   >
                     ${listItemInstallIcon}
                     <div slot="headline">
-                      ${this._isSameFirmware ? "Update" : "Install"}
+                      ${
+                        this._isDowngrade
+                          ? `Downgrade to ${this._targetVersion}`
+                          : this._isSameFirmware
+                            ? "Update"
+                            : "Install"
+                      }
                     </div>
+                    ${
+                      this._isDowngrade
+                        ? html`<div slot="supporting-text">
+                            ${this._targetVersion} is OLDER than the
+                            ${this._info!.version} your board runs.
+                          </div>`
+                        : ""
+                    }
                   </ew-list-item>
                 `
               : ""
@@ -380,7 +422,7 @@ export class EwtInstallDialog extends LitElement {
               : ""
           }
           ${
-            this._isSameVersion
+            this._isSameVersion && !this._hasNoBuild
               ? html`
                   <ew-list-item
                     type="button"
@@ -716,6 +758,7 @@ export class EwtInstallDialog extends LitElement {
     const allowClosing = false;
 
     const isUpdate = !this._installErase && this._isSameFirmware;
+    const isDowngrade = isUpdate && this._isDowngrade;
 
     if (!this._installConfirmed && this._isSameVersion) {
       heading = "Erase User Data";
@@ -732,7 +775,11 @@ export class EwtInstallDialog extends LitElement {
       `;
     } else if (!this._installConfirmed) {
       heading = "Confirm Installation";
-      const action = isUpdate ? "update to" : "install";
+      const action = isDowngrade
+        ? "downgrade to"
+        : isUpdate
+          ? "update to"
+          : "install";
       content = html`
         <div slot="content">
           ${
@@ -743,6 +790,12 @@ export class EwtInstallDialog extends LitElement {
           }
           Do you want to ${action}
           ${this._manifest.name}&nbsp;${this._versionLabel}?
+          ${
+            isDowngrade
+              ? html`<br /><br />${this._versionLabel} is OLDER than the
+                  ${this._info!.version} your board runs.`
+              : ""
+          }
           ${
             this._installErase
               ? html`<br /><br />All data on the device will be erased.`
@@ -758,7 +811,7 @@ export class EwtInstallDialog extends LitElement {
             Back
           </ew-text-button>
           <ew-text-button @click=${this._confirmInstall}>
-            Install
+            ${isDowngrade ? "Downgrade" : "Install"}
           </ew-text-button>
         </div>
       `;
@@ -1275,9 +1328,13 @@ export class EwtInstallDialog extends LitElement {
   }
 
   _renderScreen(): [string | undefined, TemplateResult] {
+    // An install that erased the board wiped the stored screen too: "keep" would keep nothing, so it is not offered, and Apply
+    // waits for a real pick (Skip sends nothing).
+    const erased = this._installErase;
     const choices = choicesForChip(
       this._screenChip,
       this._manifest.screen_presets,
+      erased,
     );
     const finish = async () => {
       // The dashboard, not "INSTALL": entering INSTALL resets the confirm step (willUpdate), so the user landed on the
@@ -1315,10 +1372,7 @@ export class EwtInstallDialog extends LitElement {
       "Select your screen",
       html`
         <div slot="content">
-          Which screen does this board have? The first option sends nothing: a
-          board keeps the screen it already has stored (a new board has none,
-          and then only looks for an I2C OLED on its default pins). Any other
-          pick replaces the stored one.
+          ${erased ? SCREEN_INTRO_ERASED : SCREEN_INTRO_KEEP}
           ${choices.map(
             (p) => html`
               <label style="display: block; margin: 8px 0">
@@ -1339,7 +1393,13 @@ export class EwtInstallDialog extends LitElement {
           <ew-text-button ?disabled=${this._screenBusy} @click=${finish}>
             Skip
           </ew-text-button>
-          <ew-text-button ?disabled=${this._screenBusy} @click=${apply}>
+          <ew-text-button
+            ?disabled=${
+              this._screenBusy ||
+              (erased && this._screenChoice === KEEP_CURRENT)
+            }
+            @click=${apply}
+          >
             Apply
           </ew-text-button>
         </div>
@@ -1443,16 +1503,40 @@ export class EwtInstallDialog extends LitElement {
     return versionLabel(this._manifest, this._info?.chipFamily);
   }
 
-  /** The board runs something newer than the version this page holds its chip at: no downgrade is offered. */
-  private get _isHeldBelowDevice() {
+  /**
+   * The board runs Fry firmware that is NEWER than what this manifest would
+   * install on it. That is a downgrade, whatever the chip: the page may simply
+   * lag behind the release the board already runs.
+   */
+  private get _isTargetBelowDevice() {
     return (
       this._isSameFirmware &&
-      isHeldBelowDevice(
+      isTargetBelowDevice(
         this._manifest,
         this._info!.chipFamily,
         this._info!.version,
       )
     );
+  }
+
+  /** A downgrade the manifest asked for (`allow_downgrade`): offered as "Downgrade to X", never as "Update". */
+  private get _isDowngrade() {
+    return this._isTargetBelowDevice && allowsDowngrade(this._manifest);
+  }
+
+  /** A downgrade nobody asked for: nothing is offered, and the dashboard says why. */
+  private get _isNewerThanPage() {
+    return this._isTargetBelowDevice && !allowsDowngrade(this._manifest);
+  }
+
+  /** The manifest labels this chip's build with a version below the manifest's (only the notice's wording differs). */
+  private get _isHeldChip() {
+    return isHeldBuild(this._manifest, this._info?.chipFamily);
+  }
+
+  /** Improv named the chip and this manifest has no build for it: flashing would only end in "not supported". */
+  private get _hasNoBuild() {
+    return !!this._info && !hasBuildFor(this._manifest, this._info.chipFamily);
   }
 
   private async _closeClientWithoutEvents(client: ImprovSerial) {

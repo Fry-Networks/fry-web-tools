@@ -79,21 +79,51 @@ export const isNewerVersion = (a: string, b: string): boolean => {
 };
 
 /**
- * The manifest holds this chip below its own version (the build's `version`
- * differs from the manifest's) and the device already runs something newer:
- * installing the held part would be a downgrade nobody asked for, so the
- * dialog offers nothing. A manifest that is itself at that older version (the
- * dedicated "previous release" button) holds nothing and still offers it.
+ * The manifest labels this chip's build with a version of its own that differs
+ * from the manifest's: the chip is "held" below the others. Only the wording
+ * of the no-downgrade notice depends on it ("This page holds ESP8266 at
+ * 0.3.3" versus "This page installs ...").
  */
-export const isHeldBelowDevice = (
+export const isHeldBuild = (
+  manifest: VersionedManifest,
+  chipFamily: string | undefined,
+): boolean => {
+  const own = ownVersion(manifest, chipFamily);
+  return own !== undefined && own !== manifest.version;
+};
+
+/**
+ * What this manifest installs on a device of `chipFamily` is OLDER than what
+ * the device already runs (dotted-numeric compare, any chip). Installing it
+ * would be a downgrade. It happens on purpose-built "previous release"
+ * manifests, and by accident whenever a page serves release X while boards
+ * already run X+1 (the flasher is moved only after the OTA canary).
+ */
+export const isTargetBelowDevice = (
   manifest: VersionedManifest,
   chipFamily: string | undefined,
   deviceVersion: string,
-): boolean => {
-  const own = ownVersion(manifest, chipFamily);
-  return (
-    own !== undefined &&
-    own !== manifest.version &&
-    isNewerVersion(deviceVersion, own)
-  );
-};
+): boolean =>
+  isNewerVersion(deviceVersion, targetVersion(manifest, chipFamily));
+
+/**
+ * The manifest says, on purpose, that it installs an OLDER release than the
+ * one a board may run (`allow_downgrade: true`: the dedicated "previous
+ * release" button, the way back). Nothing else in a manifest can say it, so a
+ * page that merely lags behind a newer board never downgrades it.
+ */
+export const allowsDowngrade = (manifest: { allow_downgrade?: unknown }) =>
+  manifest.allow_downgrade === true;
+
+/**
+ * The manifest has a build for this chip family. An unknown chip, or a
+ * `builds` list that is not an array (nothing to say), counts as "yes":
+ * the dialog leaves those to flash.ts, exactly as upstream does.
+ */
+export const hasBuildFor = (
+  manifest: VersionedManifest,
+  chipFamily: string | undefined,
+): boolean =>
+  !chipFamily ||
+  !Array.isArray(manifest.builds) ||
+  manifest.builds.some((b) => b.chipFamily === chipFamily);

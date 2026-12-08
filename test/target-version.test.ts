@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  isHeldBelowDevice,
+  allowsDowngrade,
+  hasBuildFor,
+  isHeldBuild,
   isNewerVersion,
+  isTargetBelowDevice,
   targetVersion,
   versionLabel,
 } from "../src/util/target-version";
@@ -106,24 +109,78 @@ describe("isNewerVersion", () => {
   });
 });
 
-describe("isHeldBelowDevice", () => {
-  it("is true for a held chip whose device runs something newer than the held version", () => {
-    expect(isHeldBelowDevice(manifest, "ESP8266", "0.4.34")).toBe(true);
-    expect(isHeldBelowDevice(manifest, "ESP8266", "0.4.33")).toBe(true);
+describe("isHeldBuild", () => {
+  it("is true for a chip whose build carries a version that differs from the manifest's", () => {
+    expect(isHeldBuild(manifest, "ESP8266")).toBe(true);
   });
 
-  it("is false for the held version itself, an older device, another chip, or no chip", () => {
-    expect(isHeldBelowDevice(manifest, "ESP8266", "0.3.3")).toBe(false);
-    expect(isHeldBelowDevice(manifest, "ESP8266", "0.3.1")).toBe(false);
-    expect(isHeldBelowDevice(manifest, "ESP32", "0.4.40")).toBe(false);
-    expect(isHeldBelowDevice(manifest, undefined, "0.4.40")).toBe(false);
-  });
-
-  it("is false when the manifest itself is at the build's version (the dedicated 'previous release' button still offers it)", () => {
+  it("is false for a chip without a build version, with an empty one, with the manifest's own, or no chip", () => {
+    expect(isHeldBuild(manifest, "ESP32")).toBe(false);
+    expect(isHeldBuild(manifest, "ESP32-S3")).toBe(false);
+    expect(isHeldBuild(manifest, undefined)).toBe(false);
     const hold = {
       version: "0.3.3",
       builds: [{ chipFamily: "ESP8266", version: "0.3.3", parts: [] }],
     } as any;
-    expect(isHeldBelowDevice(hold, "ESP8266", "0.4.34")).toBe(false);
+    expect(isHeldBuild(hold, "ESP8266")).toBe(false);
+  });
+});
+
+describe("isTargetBelowDevice (what the manifest installs is older than what the board runs, any chip)", () => {
+  it("is true when the device runs something newer than the chip's target version", () => {
+    expect(isTargetBelowDevice(manifest, "ESP32", "0.4.35")).toBe(true);
+    expect(isTargetBelowDevice(manifest, "ESP32", "0.5.0")).toBe(true);
+    expect(isTargetBelowDevice(manifest, "ESP32-C3", "0.4.35")).toBe(true);
+    expect(isTargetBelowDevice(manifest, "ESP8266", "0.4.34")).toBe(true);
+    expect(isTargetBelowDevice(manifest, "ESP8266", "0.3.4")).toBe(true);
+  });
+
+  it("is false for the target version itself, an older device, or a version that does not parse", () => {
+    expect(isTargetBelowDevice(manifest, "ESP32", "0.4.34")).toBe(false);
+    expect(isTargetBelowDevice(manifest, "ESP32", "0.4.33")).toBe(false);
+    expect(isTargetBelowDevice(manifest, "ESP8266", "0.3.3")).toBe(false);
+    expect(isTargetBelowDevice(manifest, "ESP8266", "0.3.1")).toBe(false);
+    expect(isTargetBelowDevice(manifest, "ESP32", "unknown")).toBe(false);
+  });
+
+  it("uses the manifest version for a chip with no build or no chip", () => {
+    expect(isTargetBelowDevice(manifest, "ESP32-C3", "0.4.35")).toBe(true);
+    expect(isTargetBelowDevice(manifest, undefined, "0.4.35")).toBe(true);
+    expect(isTargetBelowDevice(manifest, undefined, "0.4.34")).toBe(false);
+  });
+
+  it("is true on the previous-release manifest too (target 0.3.3, board 0.4.34): the dialog tells the two cases apart with allow_downgrade", () => {
+    const hold = {
+      version: "0.3.3",
+      builds: [{ chipFamily: "ESP8266", version: "0.3.3", parts: [] }],
+    } as any;
+    expect(isTargetBelowDevice(hold, "ESP8266", "0.4.34")).toBe(true);
+  });
+});
+
+describe("allowsDowngrade", () => {
+  it("is true only for the literal boolean true", () => {
+    expect(allowsDowngrade({ allow_downgrade: true })).toBe(true);
+    expect(allowsDowngrade({ allow_downgrade: false })).toBe(false);
+    expect(allowsDowngrade({ allow_downgrade: "true" })).toBe(false);
+    expect(allowsDowngrade({ allow_downgrade: 1 })).toBe(false);
+    expect(allowsDowngrade({})).toBe(false);
+  });
+});
+
+describe("hasBuildFor", () => {
+  it("is true for a chip the manifest builds and false for one it does not", () => {
+    expect(hasBuildFor(manifest, "ESP32")).toBe(true);
+    expect(hasBuildFor(manifest, "ESP8266")).toBe(true);
+    expect(hasBuildFor(manifest, "RP2040")).toBe(false);
+    expect(hasBuildFor(manifest, "ESP32-C3")).toBe(false);
+  });
+
+  it("leaves an unknown chip and a manifest without a builds list to flash.ts (true)", () => {
+    expect(hasBuildFor(manifest, undefined)).toBe(true);
+    expect(hasBuildFor(manifest, "")).toBe(true);
+    expect(
+      hasBuildFor({ version: "9", builds: "garbage" } as any, "ESP32"),
+    ).toBe(true);
   });
 });
