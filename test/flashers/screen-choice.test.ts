@@ -136,7 +136,7 @@ describe("applying the chooser's pick", () => {
   });
 
   it.each(["none", "oled", "cyd", "s3tft", "s3cap"] as const)(
-    "picking %s sends exactly FRY+DISPLAY=%s\\r\\n, once",
+    "picking %s sends exactly one FRY+DISPLAY line, with that name",
     async (name) => {
       const { port, writes } = fakePort();
       const res = await applyScreenChoice(port, name);
