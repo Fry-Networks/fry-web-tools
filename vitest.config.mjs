@@ -22,6 +22,8 @@ export default defineConfig({
         "src/util/format-firmware-title.ts",
         "src/util/target-version.ts",
         "src/util/http-url.ts",
+        "src/util/part-hash.ts",
+        "src/util/improv-watch.ts",
         "src/no-port-picked/index.ts",
       ],
       thresholds: {

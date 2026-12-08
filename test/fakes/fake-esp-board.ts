@@ -82,6 +82,8 @@ export interface ImprovInfo {
   strings?: string[];
   /** Answer the current-state request (the first Improv exchange) this many ms late: a busy board. The dialog waits 1.5 s for it. */
   answerDelayMs?: number;
+  /** After the device-info answer, send a SECOND device-info answer with these strings (a duplicate, or another board on the line). */
+  duplicate?: string[];
 }
 
 export interface FakeFlashWrite {
@@ -216,6 +218,7 @@ export class FakeBoard {
               ],
             ),
           );
+          if (a.duplicate) this.send(rpcResult(3, a.duplicate));
         } else {
           this.send(improvPacket(2, [0x02]));
         }

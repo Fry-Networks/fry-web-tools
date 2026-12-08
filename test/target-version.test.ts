@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   allowsDowngrade,
   hasBuildFor,
+  isChipUnknown,
   isHeldBuild,
   isNewerVersion,
+  isSameFirmwareName,
   isTargetBelowDevice,
   isVersionUnknown,
   targetVersion,
@@ -293,5 +295,47 @@ describe("hasBuildFor", () => {
     expect(
       hasBuildFor({ version: "9", builds: "garbage" } as any, "ESP32"),
     ).toBe(true);
+  });
+});
+
+describe("isChipUnknown (C16-11: a board that names no chip is not guessed at)", () => {
+  it("is true for anything but a non-empty string", () => {
+    for (const v of [undefined, null, "", 5, {}, [], true])
+      expect(isChipUnknown(v)).toBe(true);
+    for (const v of ["ESP32", "ESP8266", "esp32", "x"])
+      expect(isChipUnknown(v)).toBe(false);
+  });
+
+  it("makes the version unknown whatever the version and the manifest say", () => {
+    expect(isVersionUnknown(manifest, undefined, "0.4.0")).toBe(true);
+    expect(isVersionUnknown(manifest, "", manifest.version)).toBe(true);
+    expect(isVersionUnknown(manifest, "ESP32", "0.4.0")).toBe(false);
+  });
+});
+
+describe("isSameFirmwareName (C16-11: case and surrounding spaces are not another firmware)", () => {
+  it.each([
+    ["Fry Firmware", "Fry Firmware"],
+    ["fry firmware", "Fry Firmware"],
+    ["FRY FIRMWARE", "Fry Firmware"],
+    ["Fry Firmware ", "Fry Firmware"],
+    [" Fry Firmware\n", "Fry Firmware"],
+    ["Fry Firmware", " fry firmware "],
+  ])("%j is the manifest's %j", (reported, name) => {
+    expect(isSameFirmwareName(reported, name)).toBe(true);
+  });
+
+  it.each([
+    ["Other Firmware", "Fry Firmware"],
+    ["Fry  Firmware", "Fry Firmware"],
+    ["FryFirmware", "Fry Firmware"],
+    ["", "Fry Firmware"],
+    ["   ", "  "],
+    [undefined, "Fry Firmware"],
+    [5, "Fry Firmware"],
+    ["Fry Firmware", undefined],
+    [null, null],
+  ])("%j is not the manifest's %j", (reported, name) => {
+    expect(isSameFirmwareName(reported, name)).toBe(false);
   });
 });

@@ -5,12 +5,15 @@ import { httpUrl } from "./util/http-url";
 import {
   allowsDowngrade,
   hasBuildFor,
+  isChipUnknown,
   isHeldBuild,
+  isSameFirmwareName,
   isTargetBelowDevice,
   isVersionUnknown,
   targetVersion,
   versionLabel,
 } from "./util/target-version";
+import { WatchedImprovSerial } from "./util/improv-watch";
 import "./components/ew-text-button";
 import "./components/ew-list";
 import "./components/ew-list-item";
@@ -126,7 +129,10 @@ export class EwtInstallDialog extends LitElement {
   private _info?: ImprovSerial["info"];
 
   // null = NOT_SUPPORTED
-  @state() private _client?: ImprovSerial | null;
+  @state() private _client?: WatchedImprovSerial | null;
+
+  // Fry fork: why the dashboard was shown again instead of installing (the board at the port is not the one it was built from).
+  @state() private _boardChanged?: string;
 
   @state() private _state:
     | "ERROR"
@@ -280,6 +286,16 @@ export class EwtInstallDialog extends LitElement {
             </div>
           </ew-list-item>
           ${
+            this._boardChanged
+              ? html`
+                  <ew-list-item>
+                    <div slot="headline">The board changed</div>
+                    <div slot="supporting-text">${this._boardChanged}</div>
+                  </ew-list-item>
+                `
+              : ""
+          }
+          ${
             this._isVersionUnknown
               ? html`
                   <ew-list-item>
@@ -287,16 +303,27 @@ export class EwtInstallDialog extends LitElement {
                       This page cannot tell which version your board runs
                     </div>
                     <div slot="supporting-text">
-                      Your board reported
                       ${
-                        this._reportedVersion === undefined
-                          ? "no version"
-                          : `"${this._reportedVersion}"`
-                      },
-                      which this page cannot compare with the
-                      ${this._targetVersion} it installs here, so nothing is
-                      offered: it could not tell whether that would be a
-                      downgrade.
+                        this._client?.conflict
+                          ? html`Your board answered more than once, and the
+                            answers disagree about what it is, so this page
+                            cannot tell what it runs. Nothing is offered: it
+                            could not tell whether that would be a downgrade.`
+                          : html`Your board reported
+                            ${
+                              this._reportedVersion === undefined
+                                ? "no version"
+                                : `"${this._reportedVersion}"`
+                            }${
+                              isChipUnknown(this._info!.chipFamily)
+                                ? " and did not say which chip it is"
+                                : ""
+                            },
+                            which this page cannot compare with the
+                            ${this._targetVersion} it installs here, so nothing
+                            is offered: it could not tell whether that would be
+                            a downgrade.`
+                      }
                     </div>
                   </ew-list-item>
                 `
@@ -396,7 +423,7 @@ export class EwtInstallDialog extends LitElement {
               : html`
                   <ew-list-item
                     type="link"
-                    href=${`https://my.home-assistant.io/redirect/config_flow_start/?domain=${this._manifest.home_assistant_domain}`}
+                    href=${`https://my.home-assistant.io/redirect/config_flow_start/?domain=${encodeURIComponent(this._manifest.home_assistant_domain)}`}
                     target="_blank"
                   >
                     ${listItemHomeAssistant}
@@ -441,11 +468,11 @@ export class EwtInstallDialog extends LitElement {
             <div slot="headline">Logs & Console</div>
           </ew-list-item>
           ${
-            this._isSameFirmware && this._manifest.funding_url
+            this._isSameFirmware && httpUrl(this._manifest.funding_url)
               ? html`
                   <ew-list-item
                     type="link"
-                    href=${this._manifest.funding_url}
+                    href=${httpUrl(this._manifest.funding_url)!}
                     target="_blank"
                   >
                     ${listItemFundDevelopment}
@@ -589,7 +616,7 @@ export class EwtInstallDialog extends LitElement {
                         : html`
                             <ew-list-item
                               type="link"
-                              href=${`https://my.home-assistant.io/redirect/config_flow_start/?domain=${this._manifest.home_assistant_domain}`}
+                              href=${`https://my.home-assistant.io/redirect/config_flow_start/?domain=${encodeURIComponent(this._manifest.home_assistant_domain)}`}
                               target="_blank"
                               @click=${() => {
                                 this._state = "DASHBOARD";
@@ -1209,7 +1236,7 @@ export class EwtInstallDialog extends LitElement {
       return;
     }
 
-    const client = new ImprovSerial(this.port!, this.logger);
+    const client = new WatchedImprovSerial(this.port!, this.logger);
     client.addEventListener("state-changed", () => {
       this.requestUpdate();
     });
@@ -1229,7 +1256,10 @@ export class EwtInstallDialog extends LitElement {
         : this._manifest.new_install_improv_wait_time !== undefined
           ? this._manifest.new_install_improv_wait_time * 1000
           : 10000;
-      this._info = await client.initialize(timeout);
+      const answered = await client.initialize(timeout);
+      // A copy: the dashboard, and the guards built from it, are the board as it answered NOW; a later answer replaces
+      // `client.info`, never this.
+      this._info = answered ? { ...answered } : answered;
       this._client = client;
       client.addEventListener("disconnect", this._handleDisconnect);
     } catch (err: any) {
@@ -1247,6 +1277,7 @@ export class EwtInstallDialog extends LitElement {
   }
 
   private _startInstall(erase: boolean) {
+    this._boardChanged = undefined;
     this._state = "INSTALL";
     this._installErase = erase;
     this._installConfirmed = false;
@@ -1255,7 +1286,50 @@ export class EwtInstallDialog extends LitElement {
   // Keeps the screen awake while an install is running.
   private _wakeLock = new ScreenWakeLock();
 
+  /**
+   * Ask the board once more, before anything is written, and say how it differs from the board the dashboard (and every
+   * guard on it: "never downgrade", "same version", the chip's build) was built from. Undefined when it is the same board
+   * (or there is nothing to compare: the board never answered Improv).
+   *
+   * The dashboard is built once, when the dialog opens. A board swapped behind the same serial adapter, or one that answers
+   * twice with different answers, would otherwise be flashed under guards that were decided for another board.
+   */
+  private async _boardChange(): Promise<string | undefined> {
+    const client = this._client;
+    const before = this._info;
+    if (!client || !before) return undefined;
+    if (client.conflict)
+      return "It answered more than once with different answers, so this page cannot tell what it is. Nothing was written.";
+    try {
+      await client.requestInfo(1500);
+    } catch {
+      // the timeout of that request is reported as an error of the client; the dashboard shows no such error
+      client.error = 0 as ImprovSerialErrorState; // NO_ERROR
+      return "It did not answer when this page asked again, so this page cannot tell it is the board shown here. Check the connection and try again. Nothing was written.";
+    }
+    const now = client.info;
+    if (
+      !client.conflict &&
+      now?.firmware === before.firmware &&
+      now?.version === before.version &&
+      now?.chipFamily === before.chipFamily
+    )
+      return undefined;
+    if (now) this._info = { ...now };
+    return `It now answers as ${now?.firmware} ${now?.version} (${now?.chipFamily}), not as ${before.firmware} ${before.version} (${before.chipFamily}) as shown before. The choices below are for the board that answers now. Nothing was written.`;
+  }
+
   private async _confirmInstall() {
+    const changed = await this._boardChange();
+    if (changed) {
+      this._boardChanged = changed;
+      this._installConfirmed = false;
+      this._state = "DASHBOARD";
+      return;
+    }
+    this._boardChanged = undefined;
+    // What the dashboard was built from; read before the client goes away.
+    const expectChip = this._client ? this._info?.chipFamily : undefined;
     this._installConfirmed = true;
     this._installState = undefined;
     this._rebootNotice = false;
@@ -1310,7 +1384,11 @@ export class EwtInstallDialog extends LitElement {
       this.manifestPath,
       this._manifest,
       this._installErase,
-      { chooseBootsel: this._chooseBootsel },
+      {
+        chooseBootsel: this._chooseBootsel,
+        // The chip the dashboard was built from; flash.ts refuses to write when the chip it finds is another one.
+        expectChip,
+      },
     ).finally(() => this._wakeLock.release());
   }
 
@@ -1518,14 +1596,18 @@ export class EwtInstallDialog extends LitElement {
       ? false
       : this.overrides?.checkSameFirmware
         ? this.overrides.checkSameFirmware(this._manifest, this._info)
-        : this._info.firmware === this._manifest.name;
+        : isSameFirmwareName(this._info.firmware, this._manifest.name);
   }
 
   /**
    * Return if the device runs same firmware and version as manifest.
    */
   private get _isSameVersion() {
-    return this._isSameFirmware && this._info!.version === this._targetVersion;
+    return (
+      this._isSameFirmware &&
+      !isChipUnknown(this._info!.chipFamily) &&
+      this._info!.version === this._targetVersion
+    );
   }
 
   /** The version the board reported, when it is a non-empty string (a malformed Improv answer has none). */
@@ -1550,11 +1632,12 @@ export class EwtInstallDialog extends LitElement {
       this._isSameFirmware &&
       !this._hasNoBuild &&
       !this._isSameVersion &&
-      isVersionUnknown(
-        this._manifest,
-        this._info!.chipFamily,
-        this._info!.version,
-      )
+      (!!this._client?.conflict ||
+        isVersionUnknown(
+          this._manifest,
+          this._info!.chipFamily,
+          this._info!.version,
+        ))
     );
   }
 

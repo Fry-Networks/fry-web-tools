@@ -152,8 +152,10 @@ describe("F2: an Improv answer with no usable version does not throw, and offers
         await sleep(100);
         const all = items();
         expect(all[0]).toContain(`${FRY} (version unknown)`);
+        // a board that sends no chip says so too (C16-11: no chip, nothing to pick the build by)
+        const noChip = strings.length < 3 || strings[2] === "";
         expect(all).toContain(
-          "This page cannot tell which version your board runs Your board reported no version, which this page cannot compare with the 0.4.34 it installs here, so nothing is offered: it could not tell whether that would be a downgrade.",
+          `This page cannot tell which version your board runs Your board reported no version${noChip ? " and did not say which chip it is" : ""}, which this page cannot compare with the 0.4.34 it installs here, so nothing is offered: it could not tell whether that would be a downgrade.`,
         );
         expect(all.some((i) => /^(Install|Update|Downgrade)/.test(i))).toBe(
           false,

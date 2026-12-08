@@ -40,6 +40,11 @@ export interface Build {
   parts: {
     path: string;
     offset: number;
+    /**
+     * Fry fork: the SHA-256 of the file, as 64 hex digits. The browser checks every downloaded part against it before anything is
+     * written (src/util/part-hash.ts); a part without one is written as upstream does.
+     */
+    sha256?: string;
   }[];
   serialType?: "cdc" | "uart";
   /**
@@ -137,6 +142,8 @@ export const enum FlashError {
   NOT_SUPPORTED = "not_supported",
   FAILED_FIRMWARE_DOWNLOAD = "failed_firmware_download",
   WRITE_FAILED = "write_failed",
+  // Fry fork: the board at the port is not the one the dialog was built from (src/flash.ts compares the chip esptool finds).
+  BOARD_CHANGED = "board_changed",
 }
 
 declare global {

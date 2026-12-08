@@ -124,6 +124,52 @@ describe("flashPicoFromSerial", () => {
     vi.unstubAllGlobals();
   });
 
+  it("C16-08: a UF2 that is not the file the manifest names (one flipped byte) is refused before anything is written", async () => {
+    const good = buildUf2(bin, 0x10000000, UF2_FAMILY.RP2040);
+    const sha = (await import("node:crypto"))
+      .createHash("sha256")
+      .update(good)
+      .digest("hex");
+    const hashed: any = {
+      name: "x",
+      version: "1",
+      builds: [
+        {
+          chipFamily: "RP2040",
+          parts: [{ path: "p.uf2", offset: 0, sha256: sha }],
+        },
+      ],
+    };
+    const run = async (uf2: Uint8Array) => {
+      stubFetch(uf2);
+      const fake = new FakePicoboot("RP2040", 16384);
+      const events: any[] = [];
+      await flashPicoFromSerial(
+        mkPort() as any,
+        hashed,
+        "http://x/m.json",
+        (s) => events.push(s),
+        async () => ({ kind: "usb", device: fake }),
+        { settleMs: 0 },
+      );
+      return { fake, events };
+    };
+    const ok = await run(good);
+    expect(ok.events.at(-1).state).toBe("finished");
+    const flipped = good.slice();
+    flipped[300] ^= 1;
+    const bad = await run(flipped);
+    expect(bad.events.at(-1).state).toBe("error");
+    expect(bad.events.at(-1).message).toMatch(
+      /does not match the sha256 in the manifest.*nothing was written/,
+    );
+    expect(bad.fake.rebooted).toBe(false);
+    expect(bad.fake.flash.every((b: number) => b === 0 || b === 0xff)).toBe(
+      true,
+    );
+    vi.unstubAllGlobals();
+  });
+
   it("cancel and wrong-family UF2 end in an error event, not a write", async () => {
     stubFetch(buildUf2(bin, 0x10000000, UF2_FAMILY.RP2350_ARM_S));
     const fake = new FakePicoboot("RP2040", 16384);

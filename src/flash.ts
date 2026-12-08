@@ -7,6 +7,7 @@ import {
   FlashStateType,
 } from "./const";
 import { sleep } from "./util/sleep";
+import { verifyPart } from "./util/part-hash";
 import type { BootselChoice } from "./flashers/bootsel-chooser";
 
 /**
@@ -20,6 +21,13 @@ const hardResetDevice = async (transport: Transport, esploader: ESPLoader) => {
   await esploader.after();
 };
 
+/** The error state for a port whose chip is not the one the dialog was built from. */
+const boardChanged = (expected: string, found: string): FlashState => ({
+  state: FlashStateType.ERROR,
+  message: `The board changed: the dialog was built for ${expected} and ${found} is connected now. Nothing was written. Go back and check what is connected.`,
+  details: { error: FlashError.BOARD_CHANGED, details: found },
+});
+
 export const flash = async (
   onEvent: (state: FlashState) => void,
   port: SerialPort,
@@ -27,7 +35,14 @@ export const flash = async (
   manifest: Manifest,
   eraseFirst: boolean,
   // Fry fork: UI hooks of the install dialog (optional).
-  hooks?: { chooseBootsel?: () => Promise<BootselChoice> },
+  hooks?: {
+    chooseBootsel?: () => Promise<BootselChoice>;
+    /**
+     * The chip the board's Improv answer named, which the dialog's guards (no downgrade, the chip's build) were decided
+     * for. When the chip found at the port is another one the board was swapped, and nothing is written.
+     */
+    expectChip?: string;
+  },
 ) => {
   let build: Build | undefined;
   let chipFamily: Build["chipFamily"];
@@ -67,6 +82,14 @@ export const flash = async (
       (b) => b.chipFamily === "RP2040" || b.chipFamily === "RP2350",
     )
   ) {
+    if (
+      hooks?.expectChip &&
+      hooks.expectChip !== "RP2040" &&
+      hooks.expectChip !== "RP2350"
+    ) {
+      fireStateEvent(boardChanged(hooks.expectChip, "a Raspberry Pi RP2"));
+      return;
+    }
     const { flashPicoFromSerial } = await import("./flashers/web-flow");
     await flashPicoFromSerial(
       port,
@@ -107,8 +130,12 @@ export const flash = async (
     await esploader.flashId();
   } catch (err: any) {
     console.error(err);
-    // Fry fork: a manifest with a BK7231N build gets a Beken probe before giving up.
-    if (manifest.builds.some((b) => b.chipFamily === "BK7231N")) {
+    // Fry fork: a manifest with a BK7231N build gets a Beken probe before giving up (not for a board that answered Improv as
+    // another chip: that board was swapped, and the dialog's guards were decided for the other one).
+    if (
+      manifest.builds.some((b) => b.chipFamily === "BK7231N") &&
+      (!hooks?.expectChip || hooks.expectChip === "BK7231N")
+    ) {
       await transport.disconnect();
       const { flashBekenAfterEspFailure } = await import("./flashers/web-flow");
       if (
@@ -149,6 +176,14 @@ export const flash = async (
     message: `Initialized. Found ${chipFamily}`,
     details: { done: true },
   });
+
+  if (hooks?.expectChip && hooks.expectChip !== chipFamily) {
+    // the port is released first: the dialog reopens it a moment after it hears of an error
+    await hardResetDevice(transport, esploader);
+    await transport.disconnect();
+    fireStateEvent(boardChanged(hooks.expectChip, chipFamily));
+    return;
+  }
 
   const detectedSerialType = isCdcUsbPort ? "cdc" : "uart";
   build =
@@ -192,12 +227,15 @@ export const flash = async (
     const reader = new FileReader();
     const blob = await resp.blob();
 
-    return new Promise<ArrayBuffer>((resolve) => {
+    const buffer = await new Promise<ArrayBuffer>((resolve) => {
       reader.addEventListener("load", () =>
         resolve(reader.result as ArrayBuffer),
       );
       reader.readAsArrayBuffer(blob);
     });
+    // Fry fork: the bytes are the file the manifest names, or nothing is written (src/util/part-hash.ts).
+    await verifyPart(part, buffer);
+    return buffer;
   });
 
   const fileArray: Array<{ data: Uint8Array; address: number }> = [];
@@ -210,6 +248,9 @@ export const flash = async (
       fileArray.push({ data, address: build.parts[part].offset });
       totalSize += data.length;
     } catch (err: any) {
+      // the port is released first: the dialog reopens it a moment after it hears of an error
+      await hardResetDevice(transport, esploader);
+      await transport.disconnect();
       fireStateEvent({
         state: FlashStateType.ERROR,
         message: err.message,
@@ -218,8 +259,6 @@ export const flash = async (
           details: err.message,
         },
       });
-      await hardResetDevice(transport, esploader);
-      await transport.disconnect();
       return;
     }
   }

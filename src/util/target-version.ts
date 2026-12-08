@@ -128,19 +128,42 @@ export const isNewerVersion = (a: unknown, b: unknown): boolean => {
 };
 
 /**
+ * The board named no chip (a missing or empty string): which build this page would write, and so which version it would
+ * install, depends on the chip, so the guard has nothing to compare.
+ */
+export const isChipUnknown = (chipFamily: unknown): boolean =>
+  typeof chipFamily !== "string" || chipFamily === "";
+
+/**
  * The board's answer and the version this manifest installs on it cannot be
  * ordered (one is not a semantic version, or the board sent no version at
- * all), so the page cannot say whether installing would be a downgrade. The
- * dialog then offers nothing and says so: a guard that cannot read its input
- * fails closed.
+ * all, or no chip: a manifest may hold one chip at an older release), so the
+ * page cannot say whether installing would be a downgrade. The dialog then
+ * offers nothing and says so: a guard that cannot read its input fails
+ * closed.
  */
 export const isVersionUnknown = (
   manifest: VersionedManifest,
   chipFamily: string | undefined,
   deviceVersion: unknown,
 ): boolean =>
+  isChipUnknown(chipFamily) ||
   !parseVersion(deviceVersion) ||
   !parseVersion(targetVersion(manifest, chipFamily));
+
+/**
+ * The firmware name a board reported is the manifest's name. Compared after trimming and ignoring case: a board that says
+ * "fry firmware" or "Fry Firmware " is still Fry firmware, and treating it as another firmware would switch every guard off
+ * (another firmware gets the plain Install over whatever it runs).
+ */
+export const isSameFirmwareName = (
+  reported: unknown,
+  manifestName: unknown,
+): boolean =>
+  typeof reported === "string" &&
+  typeof manifestName === "string" &&
+  reported.trim() !== "" &&
+  reported.trim().toLowerCase() === manifestName.trim().toLowerCase();
 
 /**
  * The manifest labels this chip's build with a version of its own that differs

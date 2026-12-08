@@ -10,6 +10,7 @@ import {
   UnsupportedChipError,
 } from "./chip-dispatch.js";
 import { flashBeken, flashPico, validateBekenParts } from "./orchestrate.js";
+import { verifyPart } from "../util/part-hash.js";
 import type { BootselChoice } from "./bootsel-chooser.js";
 import type { FilePart } from "./types.js";
 import { flashUf2ViaDirectory } from "./uf2-fs-fallback.js";
@@ -37,10 +38,9 @@ const fetchParts = async (
         throw new Error(
           `Downloading firmware ${part.path} failed: ${resp.status}`,
         );
-      return {
-        data: new Uint8Array(await resp.arrayBuffer()),
-        offset: part.offset,
-      };
+      const data = new Uint8Array(await resp.arrayBuffer());
+      await verifyPart(part, data);
+      return { data, offset: part.offset };
     }),
   );
 };
