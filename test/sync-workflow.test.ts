@@ -66,6 +66,12 @@ const parse = (block: string[]): Step => {
       if (l !== "" && !/^ {10}/.test(l)) break;
       run.push(l.slice(10));
     }
+  } else {
+    // a one-line `run: npm ci` is a script too (a safety test must not skip it)
+    const one = block
+      .map((l) => /^ {8}run: (?!\|\s*$)(.+)$/.exec(l)?.[1])
+      .find((x) => x !== undefined);
+    if (one !== undefined) run.push(one);
   }
   return {
     name,
@@ -109,10 +115,11 @@ const expressions: Record<string, string> = {
   "needs.test.outputs.usha": "a".repeat(40),
   "needs.test.outputs.msha": "b".repeat(40),
 };
-const expand = (run: string): string =>
+const expand = (run: string, more: Record<string, string> = {}): string =>
   run.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_m, expr: string) => {
-    if (!(expr in expressions)) throw new Error(`unmapped expression ${expr}`);
-    return expressions[expr];
+    const all = { ...expressions, ...more };
+    if (!(expr in all)) throw new Error(`unmapped expression ${expr}`);
+    return all[expr];
   });
 
 let work: string;
@@ -165,11 +172,15 @@ afterAll(() => {
 });
 
 /** Runs a step's shell the way the runner does (`bash -e`), in its own scratch dir, with the stubs first on PATH. */
-const runStep = (s: Step, extra: Record<string, string>) => {
+const runStep = (
+  s: Step,
+  extra: Record<string, string>,
+  exprs: Record<string, string> = {},
+) => {
   const dir = path.join(work, `run-${counter++}`);
   mkdirSync(dir);
   const script = path.join(dir, "step.sh");
-  writeFileSync(script, expand(s.run));
+  writeFileSync(script, expand(s.run, exprs));
   const files = {
     out: path.join(dir, "github-output"),
     summary: path.join(dir, "summary"),
@@ -375,6 +386,291 @@ describe("upstream-sync.yml", () => {
     expect(step("Push branch and open the PR").run).toContain(
       "workflow-changes.txt",
     );
+  });
+
+  describe("safety properties (what the weekly unattended run must never do)", () => {
+    /** The text of one job: everything indented under "  <name>:" up to the next job. */
+    const jobText = (name: string): string => {
+      const body = new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\n)+)`, "m").exec(
+        text,
+      )?.[1];
+      expect(body, `job ${name}`).toBeDefined();
+      return body!;
+    };
+    const stepsIn = (job: string): Step[] => stepsOf(jobText(job));
+    const checkouts = (job: string): Step[] =>
+      stepsIn(job).filter((s) => /uses: actions\/checkout@/.test(s.block));
+    /** A line that runs something: not blank, not a comment, not an echo / status= line that only prints PR-body text. */
+    const isCommand = (l: string): boolean =>
+      l.trim() !== "" && !/^\s*(#|echo\b|status=)/.test(l);
+    const commandsOf = (s: Step): string[] =>
+      s.run.split("\n").filter(isCommand);
+    const runLines = (job: string): { step: string; line: string }[] =>
+      stepsIn(job).flatMap((s) =>
+        commandsOf(s).map((line) => ({ step: s.name, line })),
+      );
+    const NPM = /(^|[\s;&|(])(npm|npx|yarn|pnpm)\s/;
+    const WRITE_TOKEN =
+      /github\.token|secrets\.|GITHUB_TOKEN|GH_TOKEN|x-access-token/;
+
+    it("is only started by the schedule or by hand, never by a pull request or another workflow", () => {
+      const on = /^on:\n((?: {2}.*\n)+)/m.exec(text)?.[1] ?? "";
+      expect(on.match(/^ {2}(\w+):/gm)?.map((l) => l.trim())).toEqual([
+        "schedule:",
+        "workflow_dispatch:",
+      ]);
+      expect(text).not.toMatch(/pull_request_target|workflow_run|^ {2}push:/m);
+    });
+
+    it("the workflow default is read-only, and the test job (it runs upstream's npm code) has no write scope", () => {
+      expect(/^permissions:\n {2}contents: read\n/m.test(text)).toBe(true);
+      const perms =
+        /^ {4}permissions:\n((?: {6}.*\n)+)/m.exec(jobText("test"))?.[1] ?? "";
+      expect(
+        perms
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => l.trim()),
+      ).toEqual(["contents: read", "pull-requests: read"]);
+      expect(jobText("test")).not.toMatch(/: write\b/);
+      // the one job that writes is the publish job, and it runs no upstream code (checked below)
+      expect(
+        /^ {4}permissions:\n {6}contents: write\n {6}pull-requests: write\n/m.test(
+          jobText("publish"),
+        ),
+      ).toBe(true);
+    });
+
+    it("every checkout, in both jobs, drops its credentials (persist-credentials: false)", () => {
+      for (const job of ["test", "publish"]) {
+        const list = checkouts(job);
+        expect(list, `${job}: checkout steps`).toHaveLength(1);
+        for (const c of list) {
+          expect(c.block, `${job}: ${c.name}`).toMatch(
+            /^ {10}persist-credentials: false$/m,
+          );
+        }
+      }
+    });
+
+    it("no token is set at workflow or job level (it would reach the npm steps): the only workflow env is GH_REPO", () => {
+      const topEnv = /^env:\n((?: {2}.*\n)+)/m.exec(text)?.[1] ?? "";
+      expect(topEnv.match(/^ {2}(\w+):/gm)?.map((l) => l.trim())).toEqual([
+        "GH_REPO:",
+      ]);
+      expect(text).not.toMatch(/^ {4}env:/m);
+      expect(text).not.toMatch(/^ {2,4}(GH_TOKEN|GITHUB_TOKEN):/m);
+    });
+
+    it("steps that run npm never see a token: no token in their env or script, no write permission, only in the test job", () => {
+      const npmSteps = ["test", "publish"].flatMap((job) =>
+        stepsIn(job)
+          .filter((s) => commandsOf(s).some((l) => NPM.test(l)))
+          .map((s) => ({ job, s })),
+      );
+      expect(npmSteps.map((x) => x.s.name)).toEqual([
+        "Install dependencies",
+        "Test",
+        "Build",
+      ]);
+      for (const { job, s } of npmSteps) {
+        expect(job).toBe("test");
+        expect(s.env, s.name).not.toMatch(WRITE_TOKEN);
+        expect(s.block, s.name).not.toMatch(WRITE_TOKEN);
+      }
+      // the publish job (write token) runs no upstream code at all: no npm, npx, node_modules binaries or package scripts
+      for (const { step: name, line } of runLines("publish")) {
+        expect(line, `publish / ${name}`).not.toMatch(NPM);
+        expect(line, `publish / ${name}`).not.toMatch(/node_modules/);
+      }
+      // a token is handed to exactly: Plan (read-only job), the push+PR step and the conflict step
+      const withToken = ["test", "publish"].flatMap((job) =>
+        stepsIn(job)
+          .filter((s) => WRITE_TOKEN.test(s.env))
+          .map((s) => `${job}/${s.name}`),
+      );
+      expect(withToken).toEqual([
+        "test/Plan",
+        "publish/Push branch and open the PR",
+        "publish/Open a draft PR describing the conflicts",
+      ]);
+      // and the one in the test job is the job's own read-scoped token
+      expect(step("Plan").env).toMatch(/GH_TOKEN: \$\{\{ github\.token \}\}/);
+    });
+
+    it("main is never a push target: every push sends the sync branch only, and only the publish job pushes or opens PRs", () => {
+      const pushes = ["test", "publish"].flatMap((job) =>
+        runLines(job)
+          .filter(({ line }) => /\bgit\b.*\bpush\b|^\s*push\s/.test(line))
+          .map((x) => ({ job, ...x })),
+      );
+      expect(pushes.map((p) => `${p.job}/${p.step}`)).toEqual([
+        "publish/Push branch and open the PR",
+        "publish/Open a draft PR describing the conflicts",
+      ]);
+      for (const p of pushes) {
+        expect(p.line.trim(), p.step).toBe(
+          'push "https://github.com/${{ github.repository }}.git" "$branch"',
+        );
+      }
+      // the branch is a sync/upstream-<date>[-conflict] name, set in the same step, and a PR always goes into main from it
+      for (const name of [
+        "Push branch and open the PR",
+        "Open a draft PR describing the conflicts",
+      ]) {
+        const run = step(name).run;
+        const commands = commandsOf(step(name)).join("\n");
+        expect(run, name).toMatch(
+          /^branch="sync\/upstream-\$\{\{ needs\.test\.outputs\.date \}\}(-conflict)?"$/m,
+        );
+        expect(commands, name).not.toMatch(
+          /--force|--delete|--mirror|--all\b|--tags|\+refs|:main|:refs\//,
+        );
+        expect(commands, name).not.toMatch(
+          /git (checkout|switch|branch|reset|merge|rebase)\b[^\n]*\bmain\b/,
+        );
+      }
+      expect(step("Push branch and open the PR").run).toMatch(
+        /args=\(--base main --head "\$branch"\)/,
+      );
+      expect(step("Open a draft PR describing the conflicts").run).toMatch(
+        /gh pr create --draft --base main --head "\$branch"/,
+      );
+      // nobody else writes: gh pr create / merge / edit / close and gh api only in the publish job
+      for (const { step: name, line } of runLines("test")) {
+        expect(line, `test / ${name}`).not.toMatch(
+          /gh\s+pr\s+(create|merge|edit|close|comment|review)\b|gh\s+api\b|gh\s+(repo|release|workflow|run)\b/,
+        );
+      }
+    });
+
+    it("the push waits for the tree check, and the tree check fails the job when the trees differ", () => {
+      const names = stepsIn("publish").map((s) => s.name);
+      const at = (n: string) => names.indexOf(n);
+      expect(at("Re-create the tested merge")).toBeGreaterThan(-1);
+      expect(at("Check the tree is the tested tree")).toBeGreaterThan(
+        at("Re-create the tested merge"),
+      );
+      expect(at("Push branch and open the PR")).toBeGreaterThan(
+        at("Check the tree is the tested tree"),
+      );
+      // nothing between check and push can swallow the failure
+      for (const s of stepsIn("publish")) {
+        expect(s.block, s.name).not.toMatch(/continue-on-error:\s*true/);
+      }
+      const check = step("Check the tree is the tested tree");
+      expect(check.block).toMatch(
+        /if: steps\.merge\.outputs\.conflict == 'false'/,
+      );
+      const same = runStep(
+        check,
+        {},
+        {
+          "steps.merge.outputs.tree": "t".repeat(40),
+          "needs.test.outputs.tree": "t".repeat(40),
+        },
+      );
+      expect(same.status, same.stderr).toBe(0);
+      const differs = runStep(
+        check,
+        {},
+        {
+          "steps.merge.outputs.tree": "t".repeat(40),
+          "needs.test.outputs.tree": "u".repeat(40),
+        },
+      );
+      expect(differs.status).toBe(1);
+      expect(differs.stderr).toContain("not pushing");
+      // a tested tree the test job never wrote is a difference, not a match
+      const missing = runStep(
+        check,
+        {},
+        {
+          "steps.merge.outputs.tree": "t".repeat(40),
+          "needs.test.outputs.tree": "",
+        },
+      );
+      expect(missing.status).toBe(1);
+    });
+
+    it("the push step only runs on a clean merge; the conflict step only on a conflict", () => {
+      expect(step("Push branch and open the PR").block).toMatch(
+        /if: steps\.merge\.outputs\.conflict == 'false'/,
+      );
+      expect(step("Open a draft PR describing the conflicts").block).toMatch(
+        /if: steps\.merge\.outputs\.conflict == 'true'/,
+      );
+      expect(jobText("publish")).toMatch(/needs: test\n/);
+      expect(jobText("publish")).toMatch(
+        /if: needs\.test\.outputs\.action == 'merge'/,
+      );
+      expect(jobText("test")).toMatch(
+        /if: github\.repository != 'esphome\/esp-web-tools'/,
+      );
+      // publish merges the tested commits, by sha, not whatever the branches point at now
+      expect(jobText("publish")).toMatch(
+        /ref: \$\{\{ needs\.test\.outputs\.msha \}\}/,
+      );
+      expect(step("Re-create the tested merge").run).toContain(
+        '"${{ needs.test.outputs.usha }}" "${{ needs.test.outputs.date }}" "${{ needs.test.outputs.msha }}"',
+      );
+    });
+
+    it("a failing install/test/build opens a DRAFT PR and then fails the run (red whenever the PR needs a human)", () => {
+      const push = step("Push branch and open the PR");
+      expect(push.run).toMatch(/args\+=\(--draft --title "\[tests failing\]/);
+      expect(push.run).toMatch(/if \[ "\$TESTS" = pass \]; then/);
+      const fail = step("Fail the run when the PR needs a human");
+      expect(fail.block).toMatch(
+        /if: steps\.merge\.outputs\.conflict == 'false' && needs\.test\.outputs\.tests != 'pass'/,
+      );
+      expect(
+        stepsIn("publish")
+          .map((s) => s.name)
+          .indexOf(fail.name),
+      ).toBeGreaterThan(
+        stepsIn("publish")
+          .map((s) => s.name)
+          .indexOf(push.name),
+      );
+      const r = runStep(fail, {});
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("draft PR was opened");
+    });
+
+    it("the Verdict step says tests=pass only when install, test and build all succeeded", () => {
+      const verdict = step("Verdict");
+      const outcomes = ["success", "failure", "skipped", "cancelled"];
+      for (const install of outcomes) {
+        for (const test of outcomes) {
+          for (const build of ["success", "failure"]) {
+            const r = runStep(
+              verdict,
+              {},
+              {
+                "steps.install.outcome": install,
+                "steps.test.outcome": test,
+                "steps.build.outcome": build,
+              },
+            );
+            const all =
+              install === "success" &&
+              test === "success" &&
+              build === "success";
+            expect(r.status, `${install}/${test}/${build}`).toBe(0);
+            expect(r.out, `${install}/${test}/${build}`).toContain(
+              all ? "tests=pass" : "tests=fail",
+            );
+            expect(r.out).not.toContain(all ? "tests=fail" : "tests=pass");
+          }
+        }
+      }
+      // install / test / build may fail without stopping the job (publish needs the verdict), and nothing else may
+      const soft = stepsIn("test")
+        .filter((s) => /continue-on-error:\s*true/.test(s.block))
+        .map((s) => s.name);
+      expect(soft).toEqual(["Install dependencies", "Test", "Build"]);
+    });
   });
 
   describe("merge, don't squash", () => {

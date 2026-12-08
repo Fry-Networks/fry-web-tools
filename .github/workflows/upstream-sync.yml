@@ -22,7 +22,9 @@
 # opens nothing new, so there is never more than one and a forgotten PR does not
 # turn into a green weekly run. If the lookup itself fails the run fails too. A
 # sync PR is one whose head branch starts with sync/upstream- AND whose base is
-# main; PRs with another base or another branch name are not counted.
+# main; PRs with another base or another branch name are not counted. The lookup
+# reads the newest 100 open PRs into main (--limit 100, no paging): a sync PR
+# older than that would not be seen, which is irrelevant at this fork's PR volume.
 #
 # Merge a sync PR with a merge commit, never squash or rebase: the merge
 # commit is what records upstream's commits as ancestors of main. A squash

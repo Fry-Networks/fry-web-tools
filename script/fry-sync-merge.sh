@@ -21,8 +21,10 @@
 #    and scripts (fry-keep-identity.mjs).
 # Any other conflict aborts the merge and reports conflict=true. So does a
 # package file that one side deleted and the other modified (there is no
-# upstream content to take), and any failure while resolving the package files:
-# the script never ends without conflict=true|false in $GITHUB_OUTPUT.
+# upstream content to take), and any failure while resolving the package files.
+# Every conflict outcome writes conflict=true|false to $GITHUB_OUTPUT. An early
+# failure (fetch, cat-file, merge-base, the final commit) exits non-zero and
+# writes nothing: the step fails, the run is red and nothing is pushed.
 set -euo pipefail
 usha=$1
 date=$2
