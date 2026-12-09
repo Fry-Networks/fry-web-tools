@@ -106,6 +106,7 @@ export const flash = async (
             ],
           }),
         })),
+      { expectChip: hooks?.expectChip },
     );
     return;
   }
@@ -216,38 +217,39 @@ export const flash = async (
       ? location.toString()
       : new URL(manifestPath, location.toString()).toString();
   const filePromises = build.parts.map(async (part) => {
-    const url = new URL(part.path, manifestURL).toString();
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      throw new Error(
-        `Downloading firmware ${part.path} failed: ${resp.status}`,
-      );
+    try {
+      const url = new URL(part.path, manifestURL).toString();
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        throw new Error(
+          `Downloading firmware ${part.path} failed: ${resp.status}`,
+        );
+      }
+
+      const reader = new FileReader();
+      const blob = await resp.blob();
+
+      const buffer = await new Promise<ArrayBuffer>((resolve) => {
+        reader.addEventListener("load", () =>
+          resolve(reader.result as ArrayBuffer),
+        );
+        reader.readAsArrayBuffer(blob);
+      });
+      // Fry fork: the bytes are the file the manifest names, or nothing is written (src/util/part-hash.ts).
+      await verifyPart(part, buffer);
+      return { ok: true as const, buffer };
+    } catch (error) {
+      return { ok: false as const, error };
     }
-
-    const reader = new FileReader();
-    const blob = await resp.blob();
-
-    const buffer = await new Promise<ArrayBuffer>((resolve) => {
-      reader.addEventListener("load", () =>
-        resolve(reader.result as ArrayBuffer),
-      );
-      reader.readAsArrayBuffer(blob);
-    });
-    // Fry fork: the bytes are the file the manifest names, or nothing is written (src/util/part-hash.ts).
-    await verifyPart(part, buffer);
-    return buffer;
   });
 
   const fileArray: Array<{ data: Uint8Array; address: number }> = [];
   let totalSize = 0;
 
   for (let part = 0; part < filePromises.length; part++) {
-    try {
-      const buffer = await filePromises[part];
-      const data = new Uint8Array(buffer, 0, buffer.byteLength);
-      fileArray.push({ data, address: build.parts[part].offset });
-      totalSize += data.length;
-    } catch (err: any) {
+    const result = await filePromises[part];
+    if (!result.ok) {
+      const err: any = result.error;
       // the port is released first: the dialog reopens it a moment after it hears of an error
       await hardResetDevice(transport, esploader);
       await transport.disconnect();
@@ -261,6 +263,9 @@ export const flash = async (
       });
       return;
     }
+    const data = new Uint8Array(result.buffer, 0, result.buffer.byteLength);
+    fileArray.push({ data, address: build.parts[part].offset });
+    totalSize += data.length;
   }
 
   fireStateEvent({

@@ -85,4 +85,34 @@ describe("WatchedImprovSerial records every device-info answer on the wire (C16-
     expect(c.answers.length).toBe(1);
     expect(c.conflict).toBe(false);
   });
+
+  it("rebaseToLatest drops pre-swap answers after a consistent fresh exchange and refuses empty or conflicting ones (C18-06)", () => {
+    const { c, feed } = make();
+    let changedEvents = 0;
+    c.addEventListener("state-changed", () => {
+      changedEvents++;
+    });
+    feed(result(3, [FRY, "0.4.33", "ESP32", "A"]));
+    expect(changedEvents).toBe(0);
+    const beforeSwap = c.answers.length;
+    // Empty fresh slice fails closed
+    expect(c.rebaseToLatest(beforeSwap)).toBe(false);
+
+    // Swap to 0.4.32 -> conflict is set and state-changed fires
+    feed(result(3, [FRY, "0.4.32", "ESP32", "B"]));
+    expect(c.conflict).toBe(true);
+    expect(changedEvents).toBe(1);
+    // Consistent single fresh answer rebases cleanly
+    expect(c.rebaseToLatest(beforeSwap)).toBe(true);
+    expect(c.conflict).toBe(false);
+    expect(c.answers).toEqual([[FRY, "0.4.32", "ESP32", "B"]]);
+
+    // Disagreeing fresh exchange refuses to rebase and keeps conflict intact
+    const beforeConflict = c.answers.length;
+    feed(result(3, [FRY, "0.4.31", "ESP32", "C"]));
+    feed(result(3, [FRY, "0.4.35", "ESP32", "D"]));
+    expect(c.conflict).toBe(true);
+    expect(c.rebaseToLatest(beforeConflict)).toBe(false);
+    expect(c.conflict).toBe(true);
+  });
 });

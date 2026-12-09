@@ -131,6 +131,28 @@ const MANIFESTS: Record<string, any> = {
     funding_url: "https://example.org/fund",
     builds: [esp("ESP32", "fw/firmware-esp32.bin")],
   },
+  "manifest-multipart.json": {
+    name: FRY,
+    version: "0.4.34",
+    new_install_prompt_erase: true,
+    builds: [
+      {
+        chipFamily: "ESP32",
+        parts: [
+          {
+            path: "fw/firmware-esp32.bin",
+            offset: 0,
+            sha256: sha256(FILES["fw/firmware-esp32.bin"]),
+          },
+          {
+            path: "fw/firmware-esp32c3.bin",
+            offset: 0x10000,
+            sha256: sha256(FILES["fw/firmware-esp32c3.bin"]),
+          },
+        ],
+      },
+    ],
+  },
 };
 
 const flat = (s: string | null | undefined) =>
@@ -673,5 +695,221 @@ describe("C16-09: funding_url goes into an href only when it is an http(s) addre
     await open(a, "manifest-funding-https.json");
     expect(fundingItem()).toBeDefined();
     expect(fundingHref()).toBe("https://example.org/fund");
+  });
+});
+
+describe("C18-01 / C18-06 / NIT-2: confirm re-entrancy, dashboard conflict/chip clarity, multi-part rejection hygiene", () => {
+  it("C18-01: double-clicking Confirm Install while _boardChange is in flight still aborts on chip mismatch with 0 writes", async () => {
+    const a = new FakeBoard({
+      chip: "ESP8266",
+      improv: improv("0.4.33", "ESP32"),
+    });
+    await open(a);
+    await toConfirm("Update");
+    const btn = [...(root()?.querySelectorAll("ew-text-button") ?? [])].find(
+      (n) => flat(n.textContent) === "Install",
+    ) as HTMLElement;
+    expect(btn).toBeTruthy();
+    // Rapid double-click before _boardChange() settles
+    btn.click();
+    btn.click();
+    await dialog().updateComplete;
+    expect(btn.hasAttribute("disabled")).toBe(true);
+    await waitFor(
+      () => /Installation failed/.test(heading()),
+      "the install to fail on chip mismatch",
+      30000,
+    );
+    expect(text()).toContain("The board changed");
+    expect(text()).toContain("ESP32");
+    expect(text()).toContain("ESP8266");
+    expect(text()).toContain("Nothing was written");
+    nothingWritten(a);
+  });
+
+  it("C18-01: double-clicking Erase User Data on a swapped board returns to dashboard once with 0 writes", async () => {
+    const a = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.34", "ESP32"),
+    });
+    const b = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.35", "ESP32"),
+    });
+    const port = await open(a);
+    await toConfirm("Erase User Data");
+    swap(port, b);
+    const btn = [...(root()?.querySelectorAll("ew-text-button") ?? [])].find(
+      (n) => flat(n.textContent) === "Erase User Data",
+    ) as HTMLElement;
+    btn.click();
+    btn.click();
+    await waitFor(
+      () => items().some((i) => i.startsWith(BOARD_CHANGED)),
+      "the board-changed line",
+    );
+    nothingWritten(a);
+    nothingWritten(b);
+  });
+
+  it("C18-01: clicking Back synchronously while _confirmInstall is awaiting _boardChange does not bypass expectChip", async () => {
+    const a = new FakeBoard({
+      chip: "ESP8266",
+      improv: improv("0.4.33", "ESP32"),
+    });
+    await open(a);
+    await toConfirm("Update");
+    const installBtn = [
+      ...(root()?.querySelectorAll("ew-text-button") ?? []),
+    ].find((n) => flat(n.textContent) === "Install") as HTMLElement;
+    const backBtn = [
+      ...(root()?.querySelectorAll("ew-text-button") ?? []),
+    ].find((n) => flat(n.textContent) === "Back") as HTMLElement;
+    installBtn.click();
+    backBtn.click();
+    await waitFor(
+      () => /Installation failed/.test(heading()),
+      "the install to fail on chip mismatch",
+      30000,
+    );
+    expect(text()).toContain("The board changed");
+    nothingWritten(a);
+  });
+
+  it("C18-06 (W-NEW-3a): Other Firmware + duplicate Fry Firmware shows conflict notice and hides Install", async () => {
+    const a = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("1.0.0", "ESP32", {
+        firmware: "Other Firmware",
+        duplicate: [FRY, "0.4.35", "ESP32", "FRY-TEST"],
+      }),
+    });
+    await open(a);
+    await sleep(150);
+    expect(items().some((i) => /answered more than once/.test(i))).toBe(true);
+    expect(
+      items().some((i) =>
+        /^(Install|Update|Downgrade|Erase User Data)/.test(i),
+      ),
+    ).toBe(false);
+    nothingWritten(a);
+  });
+
+  it("C18-06 (W-NEW-3b): same version 0.4.34 + duplicate 0.4.35 hides Erase User Data and shows conflict notice", async () => {
+    const a = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.34", "ESP32", {
+        duplicate: [FRY, "0.4.35", "ESP32", "FRY-TEST"],
+      }),
+    });
+    await open(a);
+    await sleep(150);
+    expect(items().some((i) => /answered more than once/.test(i))).toBe(true);
+    expect(
+      items().some((i) =>
+        /^(Install|Update|Downgrade|Erase User Data)/.test(i),
+      ),
+    ).toBe(false);
+    nothingWritten(a);
+  });
+
+  it("C18-06 (W-NEW-4): newer version with missing chip renders only cannot-tell notice, not contradictory newer notice", async () => {
+    const a = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.35", undefined, {
+        strings: [FRY, "0.4.35", "", "FRY-TEST"],
+      }),
+    });
+    await open(a);
+    expect(items().some((i) => /did not say which chip it is/.test(i))).toBe(
+      true,
+    );
+    expect(items().some((i) => /which is newer/.test(i))).toBe(false);
+    expect(
+      items().some((i) =>
+        /^(Install|Update|Downgrade|Erase User Data)/.test(i),
+      ),
+    ).toBe(false);
+    nothingWritten(a);
+  });
+
+  it("C18-06 (W-NEW-5): swap from 0.4.33 to 0.4.32 rebuilds dashboard with Update and no bogus conflict", async () => {
+    const a = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.33", "ESP32"),
+    });
+    const b = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.32", "ESP32"),
+    });
+    const port = await open(a);
+    await toConfirm("Update");
+    swap(port, b);
+    click("ew-text-button", "Install");
+    await waitFor(
+      () => items().some((i) => i.startsWith(BOARD_CHANGED)),
+      "the board-changed line",
+    );
+    expect(items()[0]).toContain("0.4.32");
+    expect(items()).toContain("Update");
+    expect(items().some((i) => /answered more than once/.test(i))).toBe(false);
+    nothingWritten(a);
+    nothingWritten(b);
+  });
+
+  it("C18-06: swap to a board that answers with two disagreeing packets stays locked in conflict", async () => {
+    const a = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.33", "ESP32"),
+    });
+    const b = new FakeBoard({
+      chip: "ESP32",
+      improv: improv("0.4.32", "ESP32", {
+        duplicate: [FRY, "0.4.35", "ESP32", "FRY-TEST"],
+      }),
+    });
+    const port = await open(a);
+    await toConfirm("Update");
+    swap(port, b);
+    click("ew-text-button", "Install");
+    await waitFor(
+      () => items().some((i) => i.startsWith(BOARD_CHANGED)),
+      "the board-changed line",
+    );
+    expect(items().some((i) => /answered more than once/.test(i))).toBe(true);
+    expect(
+      items().some((i) =>
+        /^(Install|Update|Downgrade|Erase User Data)/.test(i),
+      ),
+    ).toBe(false);
+    nothingWritten(a);
+    nothingWritten(b);
+  });
+
+  it("NIT-2: concurrent multi-part hash failures produce zero unhandled rejections and zero writes", async () => {
+    served = FLIPPED;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const a = new FakeBoard({
+        chip: "ESP32",
+        improv: improv("0.4.33", "ESP32"),
+      });
+      await open(a, "manifest-multipart.json");
+      await toConfirm("Update");
+      click("ew-text-button", "Install");
+      await waitFor(
+        () => /Installation failed/.test(heading()),
+        "multi-part install to fail",
+        30000,
+      );
+      await sleep(150);
+      expect(text()).toContain("does not match the sha256 in the manifest");
+      nothingWritten(a);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

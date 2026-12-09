@@ -89,7 +89,7 @@ export const flashPicoFromSerial = async (
   manifestPath: string,
   emit: Emit,
   chooseBootsel: () => Promise<BootselChoice>,
-  opts: { settleMs?: number } = {},
+  opts: { settleMs?: number; expectChip?: string } = {},
 ): Promise<void> => {
   emit({
     state: FlashStateType.INITIALIZING,
@@ -106,6 +106,15 @@ export const flashPicoFromSerial = async (
     if (choice.kind === "usb") {
       const dev = choice.device;
       const chip = familyFromUsb(dev.vendorId, dev.productId)!;
+      if (opts.expectChip && chip !== opts.expectChip) {
+        fail(
+          emit,
+          `The board changed: the dialog was built for ${opts.expectChip} and ${chip} is connected now. Nothing was written. Go back and check what is connected.`,
+          FlashError.BOARD_CHANGED,
+          chip,
+        );
+        return;
+      }
       const build = selectBuild(manifest, chip);
       emit(
         {
@@ -118,12 +127,16 @@ export const flashPicoFromSerial = async (
       const parts = await fetchParts(build, manifestPath);
       await flashPico(dev, parts, progressTo(emit));
     } else {
-      const build = manifest.builds.find(
-        (b) => b.chipFamily === "RP2040" || b.chipFamily === "RP2350",
-      );
+      const build = opts.expectChip
+        ? manifest.builds.find((b) => b.chipFamily === opts.expectChip)
+        : manifest.builds.find(
+            (b) => b.chipFamily === "RP2040" || b.chipFamily === "RP2350",
+          );
       if (!build) {
         throw new UnsupportedChipError(
-          "This manifest has no RP2040/RP2350 build.",
+          opts.expectChip
+            ? `This manifest has no ${opts.expectChip} build.`
+            : "This manifest has no RP2040/RP2350 build.",
         );
       }
       // chipFamily/build make the dialog show the reboot notice at the end

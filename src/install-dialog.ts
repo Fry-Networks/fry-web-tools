@@ -134,6 +134,9 @@ export class EwtInstallDialog extends LitElement {
   // Fry fork: why the dashboard was shown again instead of installing (the board at the port is not the one it was built from).
   @state() private _boardChanged?: string;
 
+  // Fry fork: in-flight re-entrancy lock while _confirmInstall awaits _boardChange() / port handoff.
+  @state() private _confirming = false;
+
   @state() private _state:
     | "ERROR"
     | "DASHBOARD"
@@ -832,7 +835,11 @@ export class EwtInstallDialog extends LitElement {
           device?
         </div>
         <div slot="actions">
-          <ew-text-button class="danger" @click=${this._confirmInstall}>
+          <ew-text-button
+            class="danger"
+            ?disabled=${this._confirming}
+            @click=${this._confirmInstall}
+          >
             Erase User Data
           </ew-text-button>
         </div>
@@ -869,13 +876,18 @@ export class EwtInstallDialog extends LitElement {
         </div>
         <div slot="actions">
           <ew-text-button
+            ?disabled=${this._confirming}
             @click=${() => {
+              if (this._confirming) return;
               this._state = "DASHBOARD";
             }}
           >
             Back
           </ew-text-button>
-          <ew-text-button @click=${this._confirmInstall}>
+          <ew-text-button
+            ?disabled=${this._confirming}
+            @click=${this._confirmInstall}
+          >
             ${isDowngrade ? "Downgrade" : "Install"}
           </ew-text-button>
         </div>
@@ -1300,6 +1312,7 @@ export class EwtInstallDialog extends LitElement {
     if (!client || !before) return undefined;
     if (client.conflict)
       return "It answered more than once with different answers, so this page cannot tell what it is. Nothing was written.";
+    const beforeCount = client.answers.length;
     try {
       await client.requestInfo(1500);
     } catch {
@@ -1315,81 +1328,95 @@ export class EwtInstallDialog extends LitElement {
       now?.chipFamily === before.chipFamily
     )
       return undefined;
+    if (!client.rebaseToLatest(beforeCount))
+      return "It answered more than once with different answers, so this page cannot tell what it is. Nothing was written.";
     if (now) this._info = { ...now };
     return `It now answers as ${now?.firmware} ${now?.version} (${now?.chipFamily}), not as ${before.firmware} ${before.version} (${before.chipFamily}) as shown before. The choices below are for the board that answers now. Nothing was written.`;
   }
 
   private async _confirmInstall() {
-    const changed = await this._boardChange();
-    if (changed) {
-      this._boardChanged = changed;
-      this._installConfirmed = false;
-      this._state = "DASHBOARD";
-      return;
-    }
-    this._boardChanged = undefined;
-    // What the dashboard was built from; read before the client goes away.
-    const expectChip = this._client ? this._info?.chipFamily : undefined;
-    this._installConfirmed = true;
-    this._installState = undefined;
-    this._rebootNotice = false;
-    if (this._client) {
-      await this._closeClientWithoutEvents(this._client);
-    }
-    this._client = undefined;
+    if (this._confirming || this._installConfirmed) return;
+    this._confirming = true;
+    try {
+      const changed = await this._boardChange();
+      if (changed) {
+        this._boardChanged = changed;
+        this._installConfirmed = false;
+        this._state = "DASHBOARD";
+        return;
+      }
+      this._boardChanged = undefined;
+      // What the dashboard was built from; read before the client goes away.
+      const expectChip = this._client ? this._info?.chipFamily : undefined;
+      this._installConfirmed = true;
+      this._installState = undefined;
+      this._rebootNotice = false;
+      if (this._client) {
+        await this._closeClientWithoutEvents(this._client);
+      }
+      this._client = undefined;
 
-    // Close port. ESPLoader likes opening it.
-    await this.port.close();
-    this._wakeLock.acquire();
-    flash(
-      (state) => {
-        this._installState = state;
+      // Close port. ESPLoader likes opening it.
+      await this.port.close();
+      this._wakeLock.acquire();
+      flash(
+        (state) => {
+          this._installState = state;
 
-        if (
-          state.state === FlashStateType.FINISHED &&
-          (state.chipFamily === "RP2040" ||
-            state.chipFamily === "RP2350" ||
-            state.chipFamily === "BK7231N")
-        ) {
-          // These boards reboot into the new firmware and there is no Improv:
-          // do not reopen the (possibly re-enumerated) port.
-          this._client = null;
-          this._rebootNotice = true;
-          this.requestUpdate();
-        } else if (state.state === FlashStateType.FINISHED) {
-          sleep(100)
-            // Flashing closes the port
-            .then(() => this.port.open({ baudRate: 115200, bufferSize: 8192 }))
-            .then(() => {
-              if (
-                presetsForChip(state.chipFamily, this._manifest.screen_presets)
-                  .length
-              ) {
-                this._screenChip = state.chipFamily;
-                this._screenChoice = defaultChoice();
-                this._screenMsg = undefined;
-                this._state = "SCREEN";
-                return;
-              }
-              return this._initialize(true);
-            })
-            .then(() => this.requestUpdate());
-        } else if (state.state === FlashStateType.ERROR) {
-          sleep(100)
-            // Flashing closes the port
-            .then(() => this.port.open({ baudRate: 115200, bufferSize: 8192 }));
-        }
-      },
-      this.port,
-      this.manifestPath,
-      this._manifest,
-      this._installErase,
-      {
-        chooseBootsel: this._chooseBootsel,
-        // The chip the dashboard was built from; flash.ts refuses to write when the chip it finds is another one.
-        expectChip,
-      },
-    ).finally(() => this._wakeLock.release());
+          if (
+            state.state === FlashStateType.FINISHED &&
+            (state.chipFamily === "RP2040" ||
+              state.chipFamily === "RP2350" ||
+              state.chipFamily === "BK7231N")
+          ) {
+            // These boards reboot into the new firmware and there is no Improv:
+            // do not reopen the (possibly re-enumerated) port.
+            this._client = null;
+            this._rebootNotice = true;
+            this.requestUpdate();
+          } else if (state.state === FlashStateType.FINISHED) {
+            sleep(100)
+              // Flashing closes the port
+              .then(() =>
+                this.port.open({ baudRate: 115200, bufferSize: 8192 }),
+              )
+              .then(() => {
+                if (
+                  presetsForChip(
+                    state.chipFamily,
+                    this._manifest.screen_presets,
+                  ).length
+                ) {
+                  this._screenChip = state.chipFamily;
+                  this._screenChoice = defaultChoice();
+                  this._screenMsg = undefined;
+                  this._state = "SCREEN";
+                  return;
+                }
+                return this._initialize(true);
+              })
+              .then(() => this.requestUpdate());
+          } else if (state.state === FlashStateType.ERROR) {
+            sleep(100)
+              // Flashing closes the port
+              .then(() =>
+                this.port.open({ baudRate: 115200, bufferSize: 8192 }),
+              );
+          }
+        },
+        this.port,
+        this.manifestPath,
+        this._manifest,
+        this._installErase,
+        {
+          chooseBootsel: this._chooseBootsel,
+          // The chip the dashboard was built from; flash.ts refuses to write when the chip it finds is another one.
+          expectChip,
+        },
+      ).finally(() => this._wakeLock.release());
+    } finally {
+      this._confirming = false;
+    }
   }
 
   private _chooseBootsel = async () => {
@@ -1605,6 +1632,7 @@ export class EwtInstallDialog extends LitElement {
   private get _isSameVersion() {
     return (
       this._isSameFirmware &&
+      !this._client?.conflict &&
       !isChipUnknown(this._info!.chipFamily) &&
       this._info!.version === this._targetVersion
     );
@@ -1628,16 +1656,16 @@ export class EwtInstallDialog extends LitElement {
    * read its input, so nothing is offered: it fails closed, never open.
    */
   private get _isVersionUnknown() {
+    if (this._client?.conflict) return true;
     return (
       this._isSameFirmware &&
       !this._hasNoBuild &&
       !this._isSameVersion &&
-      (!!this._client?.conflict ||
-        isVersionUnknown(
-          this._manifest,
-          this._info!.chipFamily,
-          this._info!.version,
-        ))
+      isVersionUnknown(
+        this._manifest,
+        this._info!.chipFamily,
+        this._info!.version,
+      )
     );
   }
 
@@ -1668,7 +1696,9 @@ export class EwtInstallDialog extends LitElement {
   private get _isTargetBelowDevice() {
     return (
       this._isSameFirmware &&
+      !this._client?.conflict &&
       !this._hasNoBuild &&
+      !isChipUnknown(this._info!.chipFamily) &&
       isTargetBelowDevice(
         this._manifest,
         this._info!.chipFamily,
@@ -1694,7 +1724,10 @@ export class EwtInstallDialog extends LitElement {
 
   /** Improv named the chip and this manifest has no build for it: flashing would only end in "not supported". */
   private get _hasNoBuild() {
-    return !hasBuildFor(this._manifest, this._info?.chipFamily);
+    return (
+      !this._client?.conflict &&
+      !hasBuildFor(this._manifest, this._info?.chipFamily)
+    );
   }
 
   private async _closeClientWithoutEvents(client: ImprovSerial) {

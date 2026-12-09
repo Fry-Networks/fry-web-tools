@@ -369,3 +369,189 @@ describe("UF2 drive fallback with several parts", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("C18-03: expectChip guard across Pico BOOTSEL (RP2040 vs RP2350)", () => {
+  const bin2040 = new Uint8Array(300).fill(0x21);
+  const bin2350 = new Uint8Array(300).fill(0x43);
+  const uf2_2040 = buildUf2(bin2040, 0x10000000, UF2_FAMILY.RP2040);
+  const uf2_2350 = buildUf2(bin2350, 0x10000000, UF2_FAMILY.RP2350_ARM_S);
+  const dualManifest: any = {
+    name: "Fry Firmware",
+    version: "0.4.34",
+    builds: [
+      { chipFamily: "RP2040", parts: [{ path: "rp2040.uf2", offset: 0 }] },
+      { chipFamily: "RP2350", parts: [{ path: "rp2350.uf2", offset: 0 }] },
+    ],
+  };
+  const stubDualFetch = () =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (u: unknown) => {
+        const s = String(u);
+        const bytes = s.includes("rp2350") ? uf2_2350 : uf2_2040;
+        return {
+          ok: true,
+          arrayBuffer: async () =>
+            bytes.buffer.slice(
+              bytes.byteOffset,
+              bytes.byteOffset + bytes.byteLength,
+            ),
+        };
+      }),
+    );
+
+  it("flash() passes expectChip into flashPicoFromSerial and aborts with BOARD_CHANGED on RP2040 -> RP2350 swap", async () => {
+    const { flash } = await import("../../src/flash.js");
+    const { FlashError } = await import("../../src/const.js");
+    stubDualFetch();
+    const wrongPico = new FakePicoboot("RP2350", 16384);
+    const port = {
+      getInfo: () => ({ usbVendorId: 0x2e8a, usbProductId: 0x000a }),
+      open: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      setSignals: vi.fn(async () => {}),
+    };
+    const events: any[] = [];
+    await flash(
+      (s) => events.push(s),
+      port as any,
+      "http://x/manifest.json",
+      dualManifest,
+      false,
+      {
+        expectChip: "RP2040",
+        chooseBootsel: async () => ({ kind: "usb", device: wrongPico as any }),
+      },
+    );
+    const last = events.at(-1);
+    expect(last.state).toBe("error");
+    expect(last.details?.error).toBe(FlashError.BOARD_CHANGED);
+    expect(last.message).toContain("The board changed");
+    expect(last.message).toContain("RP2040");
+    expect(last.message).toContain("RP2350");
+    expect(last.message).toContain("Nothing was written");
+    expect(wrongPico.rebooted).toBe(false);
+    expect(wrongPico.flash.every((b) => b === 0 || b === 0xff)).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
+  it("flashPicoFromSerial allows matching expectChip (RP2350 -> RP2350) and aborts on RP2350 -> RP2040 swap", async () => {
+    const { FlashError } = await import("../../src/const.js");
+    stubDualFetch();
+    const mk = () => ({
+      open: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      setSignals: vi.fn(async () => {}),
+    });
+    const wrong = new FakePicoboot("RP2040", 16384);
+    const evBad: any[] = [];
+    await flashPicoFromSerial(
+      mk() as any,
+      dualManifest,
+      "http://x/m.json",
+      (s) => evBad.push(s),
+      async () => ({ kind: "usb", device: wrong as any }),
+      { settleMs: 0, expectChip: "RP2350" },
+    );
+    expect(evBad.at(-1).state).toBe("error");
+    expect(evBad.at(-1).details?.error).toBe(FlashError.BOARD_CHANGED);
+    expect(wrong.rebooted).toBe(false);
+    expect(wrong.flash.every((b) => b === 0 || b === 0xff)).toBe(true);
+
+    const right = new FakePicoboot("RP2350", 16384);
+    const evOk: any[] = [];
+    await flashPicoFromSerial(
+      mk() as any,
+      dualManifest,
+      "http://x/m.json",
+      (s) => evOk.push(s),
+      async () => ({ kind: "usb", device: right as any }),
+      { settleMs: 0, expectChip: "RP2350" },
+    );
+    expect(evOk.at(-1).state).toBe("finished");
+    expect(right.rebooted).toBe(true);
+    expect(right.flash.slice(0, 300)).toEqual(bin2350);
+    vi.unstubAllGlobals();
+  });
+
+  it("fs fallback picks the build matching expectChip (RP2350) instead of always taking RP2040 first", async () => {
+    stubDualFetch();
+    const written: Uint8Array[] = [];
+    const dir = {
+      getFileHandle: async (name: string) =>
+        name === "INFO_UF2.TXT"
+          ? {
+              getFile: async () => ({
+                text: async () => "Board-ID: RP2350\n",
+              }),
+            }
+          : {
+              createWritable: async () => ({
+                write: async (d: Uint8Array) => void written.push(d),
+                close: async () => {},
+              }),
+            },
+    };
+    const seen: { state: string; chip?: string }[] = [];
+    const mk = {
+      open: async () => {},
+      close: async () => {},
+      setSignals: async () => {},
+    };
+    await flashPicoFromSerial(
+      mk as any,
+      dualManifest,
+      "http://x/m.json",
+      (s, extra) => seen.push({ state: s.state, chip: extra?.chipFamily }),
+      async () => ({ kind: "fs", dir }),
+      { settleMs: 0, expectChip: "RP2350" },
+    );
+    expect(seen.at(-1)!.state).toBe("finished");
+    expect(seen.some((e) => e.chip === "RP2350")).toBe(true);
+    expect(written).toHaveLength(1);
+    expect(written[0]).toEqual(uf2_2350);
+    vi.unstubAllGlobals();
+  });
+
+  it("fs fallback fails closed with NOT_SUPPORTED when manifest has no build for expectChip", async () => {
+    const { FlashError } = await import("../../src/const.js");
+    stubDualFetch();
+    const created = vi.fn();
+    const dir = {
+      getFileHandle: async (name: string) =>
+        name === "INFO_UF2.TXT"
+          ? {
+              getFile: async () => ({
+                text: async () => "Board-ID: RP2350\n",
+              }),
+            }
+          : (created(name), {}),
+    };
+    const only2040: any = {
+      name: "Fry Firmware",
+      version: "0.4.34",
+      builds: [
+        { chipFamily: "RP2040", parts: [{ path: "rp2040.uf2", offset: 0 }] },
+      ],
+    };
+    const ev: any[] = [];
+    const mk = {
+      open: async () => {},
+      close: async () => {},
+      setSignals: async () => {},
+    };
+    await flashPicoFromSerial(
+      mk as any,
+      only2040,
+      "http://x/m.json",
+      (s) => ev.push(s),
+      async () => ({ kind: "fs", dir }),
+      { settleMs: 0, expectChip: "RP2350" },
+    );
+    expect(ev.at(-1).state).toBe("error");
+    expect(ev.at(-1).details?.error).toBe(FlashError.NOT_SUPPORTED);
+    expect(ev.at(-1).message).toContain("RP2350");
+    expect(created).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});

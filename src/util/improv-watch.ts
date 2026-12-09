@@ -48,7 +48,10 @@ export class WatchedImprovSerial extends ImprovSerial {
     const handle = self._handleIncomingPacket;
     self._handleIncomingPacket = (line: number[]) => {
       const answer = infoAnswer(line);
-      if (answer) this.answers.push(answer);
+      if (answer) {
+        this.answers.push(answer);
+        if (this.conflict) this.dispatchEvent(new Event("state-changed"));
+      }
       return handle.call(this, line);
     };
   }
@@ -56,5 +59,21 @@ export class WatchedImprovSerial extends ImprovSerial {
   /** Two answers on this connection disagree about what the board is. */
   get conflict(): boolean {
     return this.answers.some((a) => identity(a) !== identity(this.answers[0]));
+  }
+
+  /**
+   * Drop pre-swap answers after a single consistent answer from a swapped board so
+   * the rebuilt dashboard reflects the board connected now. Returns false (leaving
+   * conflict intact) when the new exchange itself carried no answer or disagreed.
+   */
+  rebaseToLatest(sinceIndex: number): boolean {
+    const fresh = this.answers.slice(sinceIndex);
+    if (
+      fresh.length === 0 ||
+      fresh.some((a) => identity(a) !== identity(fresh[0]))
+    )
+      return false;
+    this.answers.splice(0, this.answers.length, fresh[fresh.length - 1]);
+    return true;
   }
 }
