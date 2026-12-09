@@ -14,6 +14,7 @@ import {
   versionLabel,
 } from "./util/target-version";
 import { WatchedImprovSerial } from "./util/improv-watch";
+import { formatImprovWifiError } from "./util/improv-error";
 import "./components/ew-text-button";
 import "./components/ew-list";
 import "./components/ew-list-item";
@@ -665,25 +666,7 @@ export class EwtInstallDialog extends LitElement {
       // Waiting for the first scan to come back.
       content = this._renderProgress("Scanning for networks");
     } else {
-      let error: string | undefined;
-
-      switch (this._client!.error) {
-        case ImprovSerialErrorState.UNABLE_TO_CONNECT:
-          error = "Unable to connect";
-          break;
-
-        case ImprovSerialErrorState.TIMEOUT:
-          error = "Timeout";
-          break;
-
-        case ImprovSerialErrorState.NO_ERROR:
-        // Happens when list SSIDs not supported.
-        case ImprovSerialErrorState.UNKNOWN_RPC_COMMAND:
-          break;
-
-        default:
-          error = `Unknown error (${this._client!.error})`;
-      }
+      const error = formatImprovWifiError(this._client!.error);
       const selectedSsid = this._ssids?.find(
         (info) => info.name === this._selectedSsid,
       );
