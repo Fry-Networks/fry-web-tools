@@ -435,26 +435,34 @@ export class EwtInstallDialog extends LitElement {
                   </ew-list-item>
                 `
           }
-          <ew-list-item
-            type="button"
-            @click=${() => {
-              this._state = "PROVISION";
-              if (
-                this._client!.state === ImprovSerialCurrentState.PROVISIONED
-              ) {
-                this._provisionForce = true;
-              }
-            }}
-          >
-            ${listItemWifi}
-            <div slot="headline">
-              ${
-                this._client!.state === ImprovSerialCurrentState.PROVISIONED
-                  ? "Change Wi-Fi"
-                  : "Connect to Wi-Fi"
-              }
-            </div>
-          </ew-list-item>
+          ${
+            !this._showsWifiItem
+              ? ""
+              : html`
+                  <ew-list-item
+                    type="button"
+                    @click=${() => {
+                      this._state = "PROVISION";
+                      if (
+                        this._client!.state ===
+                        ImprovSerialCurrentState.PROVISIONED
+                      ) {
+                        this._provisionForce = true;
+                      }
+                    }}
+                  >
+                    ${listItemWifi}
+                    <div slot="headline">
+                      ${
+                        this._client!.state ===
+                        ImprovSerialCurrentState.PROVISIONED
+                          ? "Change Wi-Fi"
+                          : "Connect to Wi-Fi"
+                      }
+                    </div>
+                  </ew-list-item>
+                `
+          }
           <ew-list-item
             type="button"
             @click=${async () => {
@@ -1022,6 +1030,10 @@ export class EwtInstallDialog extends LitElement {
   }
 
   public override willUpdate(changedProps: PropertyValues) {
+    // The Wi-Fi page is only for devices that are offered the Wi-Fi item.
+    if (this._state === "PROVISION" && !this._showsWifiItem) {
+      this._state = "DASHBOARD";
+    }
     if (!changedProps.has("_state")) {
       return;
     }
@@ -1066,6 +1078,20 @@ export class EwtInstallDialog extends LitElement {
   // Devices online via another interface report their URL in the network state.
   private get _deviceUrl(): string | undefined {
     return this._nextUrl ?? httpUrl(this._client?.networkState?.urls[0]);
+  }
+
+  // Devices that don't report network state can't rule Wi-Fi out, so they keep the item.
+  private get _showsWifiItem(): boolean {
+    const networkState = this._client?.networkState;
+    if (!networkState) {
+      return true;
+    }
+    // Offline with Wi-Fi off keeps the item, as it explains how to get online.
+    return (
+      networkState.supportsWifi &&
+      (this._client!.state !== ImprovSerialCurrentState.STOPPED ||
+        !networkState.online)
+    );
   }
 
   /**
@@ -1175,8 +1201,8 @@ export class EwtInstallDialog extends LitElement {
 
     this._syncScanning();
 
-    // Poll network state only while the dashboard is shown, so its menu converges.
-    if (this._state === "DASHBOARD") {
+    // The dashboard menu and the Wi-Fi page both follow the device's network state.
+    if (this._state === "DASHBOARD" || this._state === "PROVISION") {
       this._client?.startNetworkStatePolling();
     } else {
       this._client?.stopNetworkStatePolling();
@@ -1565,11 +1591,15 @@ export class EwtInstallDialog extends LitElement {
     // `_syncScanning` to stop, but the provision RPC needs it stopped *now*.
     await this._stopScanning();
     try {
-      // Devices try to connect for ~30s before reporting failure. Our timeout
-      // must comfortably exceed that: it's only a safety net, and if it fires
-      // first the device's late failure packet rejects the *next* RPC we send
-      // (the resumed network scan) instead of this one.
-      await this._client!.provision(ssid, password, 45000);
+      // Devices try to connect for ~30s, or ~90s when switching networks. Our
+      // timeout must comfortably exceed that: it's only a safety net, and if it
+      // fires first the device's late failure packet rejects the *next* RPC we
+      // send (the resumed network scan) instead of this one.
+      await this._client!.provision(
+        ssid,
+        password,
+        this._wasProvisioned ? 95000 : 45000,
+      );
     } catch (err: any) {
       return;
     } finally {
@@ -1767,6 +1797,8 @@ export class EwtInstallDialog extends LitElement {
       }
       div[slot="headline"] {
         padding-right: 48px;
+      }
+      ew-dialog > div[slot="headline"] {
         white-space: pre-line;
       }
       ew-icon-button[slot="headline"] {
